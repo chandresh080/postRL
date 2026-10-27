@@ -22,11 +22,11 @@ def importance_weights(pi_e: np.ndarray, pi_b: np.ndarray) -> np.ndarray:
 
 
 def ipw(r: np.ndarray, w: np.ndarray) -> float:
-    """IPW value: sum(w * r) / sum(w).
+    """IPW value: sum(w * r) / n.
 
     Unbiased only if pi_b > 0 wherever pi_e > 0.
     """
-    return float(np.sum(w * r) / np.sum(w))
+    return float(np.sum(w * r) / len(r))
 
 
 def snipw(r: np.ndarray, w: np.ndarray) -> float:
@@ -51,18 +51,20 @@ def dm(q_pi: np.ndarray) -> float:
     return float(np.mean(expected_rewards(q_pi)))
 
 
-def dr(r: np.ndarray, w: np.ndarray, q_pi: np.ndarray, q_logged: np.ndarray) -> float:
-    """DR value: model-based value minus the weighted gap correction.
+def dr(r: np.ndarray, w: np.ndarray, q_pi: np.ndarray) -> float:
+    """DR value: mean of the doubly robust score over rows.
 
-    With zero weights it reduces to the model-based value; with a zero reward model it
-    reduces to the IPW estimate.
+    Score per row: w * (r - m) + m, with m the policy-weighted expected reward from the
+    reward model. With zero weights the score is the model-based value; with a zero reward
+    model it reduces to the IPW estimate.
+
+    Args:
+        r: Logged-action rewards, shape (n,).
+        w: Importance weights pi_e / pi_b, shape (n,).
+        q_pi: Policy-weighted expected rewards per row, shape (n, n_items).
     """
     m = expected_rewards(q_pi)
-    total_w = float(np.sum(w))
-    if total_w > 0:
-        correction = float(np.sum(w * (m - q_logged)) / total_w)
-        return float(np.mean(m) - correction)
-    return float(np.mean(m))
+    return float(np.mean(w * (r - m) + m))
 
 
 def ess(w: np.ndarray) -> float:
@@ -86,3 +88,9 @@ def std_error(terms: np.ndarray) -> float:
     the estimator is the square root of their sum of squares; it shrinks as 1 / sqrt(n).
     """
     return float(np.sqrt(np.sum(np.square(terms))))
+
+
+def ipw_standard_error(r: np.ndarray, w: np.ndarray) -> float:
+    """Standard error of the IPW value sum(w * r) / n from per-row terms."""
+    v_hat = ipw(r, w)
+    return std_error((w * (r - v_hat)) / len(r))
