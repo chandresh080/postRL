@@ -52,6 +52,22 @@ def fetch(url: str, dest: Path, expected_sha256: str | None = None) -> str:
     return actual
 
 
+FULL_ARCHIVE = {
+    "open_bandit_dataset_v1.0.zip": (
+        "https://research.zozo.com/data_release/open_bandit_dataset.zip",
+        "e8ec18196582a5937381a1776382ca940689b90a18d2dcd1fb635be6df614d78",
+    ),
+}
+
+
+def fetch_full() -> None:
+    """Fetch the full Open Bandit dataset archive and verify its SHA-256."""
+    name, (url, expected_sha256) = next(iter(FULL_ARCHIVE.items()))
+    dest = Path("data") / name
+    actual = fetch(url, dest, expected_sha256)
+    print(f"{name}: {actual}")
+
+
 def fetch_samples() -> None:
     """Fetch the pinned 10k-row samples and verify their checksums."""
     for name, (_repo_path, url) in SAMPLE_FILES.items():
@@ -65,8 +81,9 @@ def main() -> None:
     parser.add_argument("--full", action="store_true", help="fetch full data instead of samples")
     args = parser.parse_args()
     if args.full:
-        raise NotImplementedError("full data fetch requires url and sha256 at Phase 0 sign-off")
-    fetch_samples()
+        fetch_full()
+    else:
+        fetch_samples()
 
 
 if __name__ == "__main__":

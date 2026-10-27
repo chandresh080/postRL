@@ -56,7 +56,7 @@ def test_rejects_zero_propensity(tmp_path) -> None:
         "user_feature_0,user_feature_1,user_feature_2,user_feature_3\n"
         "2019-11-24,3,1,1,0,foo,bar,baz,qux\n"
     )
-    with pytest.raises(ValueError, match="propensity_score must be > 0"):
+    with pytest.raises(ValueError, match="propensity_score must be in"):
         load_log(p)
 
 
@@ -68,4 +68,26 @@ def test_rejects_unknown_position(tmp_path) -> None:
         "2019-11-24,3,4,1,0.029,foo,bar,baz,qux\n"
     )
     with pytest.raises(ValueError, match="position must be in"):
+        load_log(p)
+
+
+def test_rejects_propensity_above_one(tmp_path) -> None:
+    p = tmp_path / "bad.csv"
+    p.write_text(
+        "timestamp,item_id,position,click,propensity_score,"
+        "user_feature_0,user_feature_1,user_feature_2,user_feature_3\n"
+        "2019-11-24,3,1,1,1.5,foo,bar,baz,qux\n"
+    )
+    with pytest.raises(ValueError, match="propensity_score must be in"):
+        load_log(p)
+
+
+def test_rejects_negative_item_id(tmp_path) -> None:
+    p = tmp_path / "bad.csv"
+    p.write_text(
+        "timestamp,item_id,position,click,propensity_score,"
+        "user_feature_0,user_feature_1,user_feature_2,user_feature_3\n"
+        "2019-11-24,-1,1,1,0.029,foo,bar,baz,qux\n"
+    )
+    with pytest.raises(ValueError, match="item_id out of range"):
         load_log(p)
