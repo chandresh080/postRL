@@ -2,7 +2,11 @@
 
 ## Sources and version
 
-- Small samples: `st-tech/zr-obp/obd/{random,bts}/men/men.csv`, downloaded from `master` on 2026-10-25. The download record did not capture a commit SHA; Phase 1 must pin a repository revision and checksums for future downloads.
+- Small samples: `st-tech/zr-obp/obd/{random,bts}/men/men.csv`, downloaded from pinned commit
+  `8cbd5fa4558b7ad2ba4781546d6604e4cc3e07c4` of `st-tech/zr-obp` (branch `master` at that revision)
+  on 2026-10-25; SHA-256 verified against the Phase 1 pinned checksums (Random `ede6d08c...`,
+  BTS `db6d1f7e...`). The earlier note that the samples came from an unpinned `master` ref is
+  corrected: the downloader pins the commit SHA and refuses to fetch anything else.
 - Full archive: `https://research.zozo.com/data_release/open_bandit_dataset.zip` (official ZOZO Research download).
 - Archive size: 412,931,917 bytes compressed; ZIP directory reports 11,746,769,342 bytes uncompressed. SHA-256 of the downloaded archive: `e8ec18196582a5937381a1776382ca940689b90a18d2dcd1fb635be6df614d78`.
 - The archive contains `VERSION` = `08/18/2020 Open Bandit Dataset 1.0`; the HTTP `Last-Modified` header is 2020-08-20.
