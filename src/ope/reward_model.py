@@ -33,18 +33,19 @@ def _user_levels(row) -> np.ndarray:
 
 
 def _design(df, item_ids: list[int], n_items: int):
-    """Design matrix and targets over all (row, candidate item) pairs."""
+    """Design matrix and targets: one (context, action, outcome) row per logged action."""
     xs, ys = [], []
     for _, row in df.iterrows():
-        user_levels = _user_levels(row)
-        for a in item_ids:
-            xs.append(_features(user_levels, a, int(row["position"]), n_items))
-            ys.append(float(row["click"]))
+        a = int(row["item_id"])
+        if a not in item_ids:
+            continue
+        xs.append(_features(_user_levels(row), a, int(row["position"]), n_items))
+        ys.append(float(row["click"]))
     return np.array(xs), np.array(ys)
 
 
 def train(df, item_ids: list[int], n_items: int, **kwargs) -> LogisticRegression:
-    """Fit the reward model on (context, candidate item) pairs."""
+    """Fit the reward model on (context, action, outcome) triples."""
     X, y = _design(df, item_ids, n_items)
     model = LogisticRegression(max_iter=1000, **kwargs)
     model.fit(X, y)
@@ -78,26 +79,37 @@ def crossfit(df, groups, k: int = 2, seed: int = 0, item_ids: list[int] | None =
     if item_ids is None:
         item_ids = list(range(n_items))
     n = len(df)
-    K = len(item_ids)
     xs, ys, row_of = [], [], []
     for i, (_, row) in enumerate(df.iterrows()):
-        user_levels = _user_levels(row)
-        for j, a in enumerate(item_ids):
-            xs.append(_features(user_levels, a, int(row["position"]), n_items))
-            ys.append(float(row["click"]))
-            row_of.append(i)
+        a = int(row["item_id"])
+        if a not in item_ids:
+            continue
+        xs.append(_features(_user_levels(row), a, int(row["position"]), n_items))
+        ys.append(float(row["click"]))
+        row_of.append(i)
     X = np.array(xs)
     y = np.array(ys)
     gid = np.asarray(groups)
     group_fold = {g: i % k for i, g in enumerate(sorted(set(gid.tolist())))}
-    models: dict[int, LogisticRegression] = {}
+    folds = [group_fold[gid[r]] for r in row_of]
+    models: dict[int, LogisticRegression | None] = {}
+    bases: dict[int, float] = {}
     predictions = np.zeros((n, n_items))
     for i in range(n):
         f = group_fold[gid[i]]
         if f not in models:
-            folds_per_row = [group_fold[gid[r]] for r in row_of]
-            train_idx = [t for t in range(len(X)) if folds_per_row[t] != f]
-            models[f] = LogisticRegression(max_iter=1000).fit(X[train_idx], y[train_idx])
-        for j, a in enumerate(item_ids):
-            predictions[i, a] = float(models[f].predict_proba(X[i * K + j].reshape(1, -1))[0][1])
+            train_idx = [t for t in range(len(X)) if folds[t] != f]
+            model = None
+            base = float(np.mean(y[train_idx])) if len(train_idx) else 0.0
+            if len(train_idx) >= 2 and len(set(y[train_idx].tolist())) > 1:
+                model = LogisticRegression(max_iter=1000).fit(X[train_idx], y[train_idx])
+            models[f] = model
+            bases[f] = base
+        row = df.iloc[i]
+        user_levels = _user_levels(row)
+        for a in item_ids:
+            if models[f] is None:
+                predictions[i, a] = bases[f]
+            else:
+                predictions[i, a] = float(models[f].predict_proba(_features(user_levels, a, int(row["position"]), n_items).reshape(1, -1))[0][1])
     return predictions
