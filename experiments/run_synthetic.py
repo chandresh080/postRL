@@ -7,8 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
+from ope.config import load_config
 from ope.evaluation import run_replicate
-from ope.simulate import action_scores, true_value
+from ope.simulate import true_value
 from ope.tracking import log_run
 
 OVERLAYS = [0.25, 1.0, 4.0]
@@ -19,15 +20,40 @@ B = 1000
 TRUE_CTX = 100_000
 ESTIMATORS = ("ipw", "snipw", "dm", "dr")
 RESULTS_DIR = Path("results/synthetic")
-WG1 = np.arange(50, dtype=float).reshape(5, 10) * 0.05
-WG2 = np.arange(50, dtype=float).reshape(5, 10) * 0.07
 
 
-def reward_with_error(x: np.ndarray, eta: float) -> np.ndarray:
-    """Apply the reward-model error dial: q_hat = clip(q + eta * g, 0, 1)."""
-    base = action_scores(x)
-    g = 0.2 * (x @ WG1) + 0.1 * np.sin(x @ WG2 + 1.0)
-    return np.clip(base + eta * g, 0.0, 1.0)
+def _ess_bins(ess_vals: list[float], ests: dict, ses: dict, v_true: float) -> dict:
+    """Group replicates into ESS quartiles and summarize coverage and rmse per bin."""
+    n = len(ess_vals)
+    if n == 0:
+        return {}
+    order = sorted(range(n), key=lambda i: ess_vals[i])
+    groups: list[list[int]] = [[], [], [], []]
+    for rank, i in enumerate(order):
+        groups[min(int(rank * 4 / n), 3)].append(i)
+    bins: dict[str, dict] = {}
+    for b, members in enumerate(groups):
+        if not members:
+            continue
+        bins[f"ess_bin_{b}"] = {
+            "ess_mean": float(np.mean([ess_vals[i] for i in members])),
+            "rmse": {
+                k: float(np.sqrt(np.mean((np.array(ests[k], dtype=float)[members] - v_true) ** 2)))
+                for k in ESTIMATORS
+            },
+            "coverage": {
+                k: float(
+                    np.mean(
+                        [
+                            abs(float(ests[k][i]) - v_true) <= 1.96 * float(ses[k][i])
+                            for i in members
+                        ]
+                    )
+                )
+                for k in ESTIMATORS
+            },
+        }
+    return bins
 
 
 def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float, sigma: float) -> dict:
@@ -47,7 +73,7 @@ def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float
             n,
             temperature_b=temp_b,
             temperature_e=temp_e,
-            reward=reward_with_error(x, eta) if eta > 0 else None,
+            eta=eta,
             propensity_sigma=sigma,
             x=x,
         )
@@ -81,6 +107,7 @@ def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float
         "ess_mean": float(np.mean(ess_vals)),
         "max_weight_mean": float(np.mean(max_w_vals)),
         "weight_cv_mean": float(np.mean(cv_vals)),
+        "bins": _ess_bins(ess_vals, ests, ses, v_true),
     }
 
 
@@ -101,27 +128,38 @@ def write_outputs(result: dict, cell_key: str) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=5000)
-    parser.add_argument("--b", type=int, default=B)
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--temp-b", type=float, default=1.0)
-    parser.add_argument("--temp-e", type=float, default=1.0)
-    parser.add_argument("--eta", type=float, default=0.0)
-    parser.add_argument("--sigma", type=float, default=0.0)
+    parser.add_argument("--n", type=int, default=None)
+    parser.add_argument("--b", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--temp-b", type=float, default=None)
+    parser.add_argument("--temp-e", type=float, default=None)
+    parser.add_argument("--eta", type=float, default=None)
+    parser.add_argument("--sigma", type=float, default=None)
+    parser.add_argument("--config")
     args = parser.parse_args()
-    result = run_cell(args.n, args.b, args.seed, args.temp_b, args.temp_e, args.eta, args.sigma)
-    cell_key = f"{args.temp_e}_{args.eta}_{args.sigma}_{args.n}"
+    settings: dict = {}
+    if args.config:
+        settings = load_config(args.config).get("synthetic", {})
+    n = args.n if args.n is not None else int(settings.get("n", 5000))
+    b = args.b if args.b is not None else int(settings.get("b", B))
+    seed = args.seed if args.seed is not None else int(settings.get("seed", 0))
+    temp_b = args.temp_b if args.temp_b is not None else float(settings.get("temp_b", 1.0))
+    temp_e = args.temp_e if args.temp_e is not None else float(settings.get("temp_e", 1.0))
+    eta = args.eta if args.eta is not None else float(settings.get("eta", 0.0))
+    sigma = args.sigma if args.sigma is not None else float(settings.get("sigma", 0.0))
+    result = run_cell(n, b, seed, temp_b, temp_e, eta, sigma)
+    cell_key = f"{temp_e}_{eta}_{sigma}_{n}"
     csv_path = write_outputs(result, cell_key)
     best = min(ESTIMATORS, key=lambda k: result["summaries"][k]["rmse"])
     log_run(
         config={
-            "n": args.n,
-            "b": args.b,
-            "seed": args.seed,
-            "temp_b": args.temp_b,
-            "temp_e": args.temp_e,
-            "eta": args.eta,
-            "sigma": args.sigma,
+            "n": n,
+            "b": b,
+            "seed": seed,
+            "temp_b": temp_b,
+            "temp_e": temp_e,
+            "eta": eta,
+            "sigma": sigma,
         },
         metrics={"rmse": result["summaries"][best]["rmse"], "coverage": result["summaries"][best]["coverage"]},
         artifact_paths=[str(csv_path)],

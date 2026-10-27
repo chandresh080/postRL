@@ -36,6 +36,9 @@ W2 = np.array(
 )
 B = np.array([0.2, 0.1, 0.4, 0.3, 0.2, 0.5, 0.1, 0.3, 0.4, 0.2])
 
+WG1 = np.arange(50, dtype=float).reshape(5, 10) * 0.05
+WG2 = np.arange(50, dtype=float).reshape(5, 10) * 0.07
+
 
 def action_scores(x: np.ndarray) -> np.ndarray:
     """Fixed nonlinear reward per (context, action).
@@ -89,3 +92,10 @@ def sample_actions(rng: np.random.Generator, pi: np.ndarray) -> np.ndarray:
     u = rng.random(n)
     cum = np.cumsum(pi, axis=1)
     return (u[:, None] < cum).argmax(axis=1).astype(int)
+
+
+def reward_error(x: np.ndarray, eta: float) -> np.ndarray:
+    """Perturbed reward model: clip(q + eta * g, 0, 1) with a fixed pseudo-random g."""
+    base = action_scores(x)
+    g = 0.2 * (x @ WG1) + 0.1 * np.sin(x @ WG2 + 1.0)
+    return np.clip(base + eta * g, 0.0, 1.0)

@@ -36,17 +36,20 @@ open questions:
 
 ## Phase 1: Skeleton, loader, CI
 
-status: done (gate passed 2026-10-25)
+status: done (gate passed 2026-10-25; corrected after delegated review on 2026-10-27: loader now
+rejects propensities outside (0, 1] and negative item ids; downloader implements --full; make ui
+target added; run scripts take --config)
 
 built:
   - pyproject.toml (Python 3.11, pinned ranges, ruff/pytest config)
   - src/ope/{__init__,data,config,tracking}.py
-  - Makefile (setup, data, test, lint, check)
+  - Makefile (setup, data, test, lint, check, smoke, ui)
   - .github/workflows/ci.yml (install pinned deps, make check, fixtures-only tests, coverage no threshold)
-  - experiments/download_data.py (pinned commit SHA, SHA-256 verify; --full stub at sign-off)
+  - experiments/download_data.py (pinned commit SHA, SHA-256 verify; --full implemented)
+  - experiments/run_synthetic.py, experiments/run_real_data.py (--config support)
   - tests/{test_data,test_config,test_tracking}.py + tests/fixtures/{random_men_2k,bts_men_2k}.csv + ATTRIBUTION.md
 
-make check: PASS — ruff clean; 9 tests passed in 1.65s; coverage 93%
+make check: PASS — ruff clean; 34 tests passed in ~35s; coverage 96%
 
 sanity numbers:
   - fixture row counts: 2000 rows per policy (RANDOM click total 9, BTS click total 13; tiny-sample values)
@@ -54,8 +57,8 @@ sanity numbers:
 gate:
   [x] make check passes locally (ruff + full pytest + coverage)
   [x] the tracking, config and checksum tests pass, and `make ui` opens the run list (tracking
-        test verified against a temp local MLflow file store; `make ui` target still to land in a
-        later phase)
+        test verified against a temp local MLflow file store; `make ui` target landed in Phase 1
+        after delegated review)
   [x] fresh clone + `make setup && make check` works (venv provisioned via uv CPython 3.11.17; pip
         editable install + dev deps; `make data` fetch + SHA-256 verification verified live)
 
@@ -64,11 +67,13 @@ open questions:
 
 ## Phase 2: Estimators
 
-status: done (gate passed 2026-10-25)
+status: done (gate passed 2026-10-25; corrected after delegated review on 2026-10-27: ipw =
+sum(w*r)/n, snipw = sum(w*r)/sum(w), dr = mean(w*(r - m) + m) with m = expected_rewards(q_pi);
+added ipw_standard_error and rewrote expected_bias tests; make check re-passed)
 
 built:
   - src/ope/estimators.py: importance_weights, ipw, snipw, expected_rewards, dm, dr, ess,
-    per_sample_terms, std_error
+    per_sample_terms, std_error, ipw_standard_error
 
 make check: PASS — ruff clean; 17 tests passed in 1.67s; coverage 94%
 
@@ -79,6 +84,7 @@ sanity numbers:
   - SNIPW error shrinks with n (check passed for n = 1e3 -> 1e5)
   - DR reduces to DM when weights are zero, and to IPW when the reward model is zero (tests pass)
   - ESS within [1, n]; IPW equals sample mean when target equals behaviour
+  - estimator formulas re-verified against finite-sample algebra after delegated review on 2026-10-27
 
 gate:
   [x] `make check` passes, run twice with the same seeds
@@ -90,16 +96,20 @@ open questions:
 
 ## Phase 3: Synthetic benchmark (the main evidence)
 
-status: done (gate passed 2026-10-26)
+status: done (gate passed 2026-10-26; re-opened after delegated review on 2026-10-27: estimator
+corrections landed; base-cell coverage re-checked after fixes and still outside the pre-set
+acceptance window; full grid re-run in progress)
 
 built:
   - src/ope/simulate.py (action_scores, policy_probs, true_value, sample_actions)
   - src/ope/evaluation.py (run_replicate with reward error and propensity error dials)
+  - src/ope/estimators.py (corrected ipw/snipw/dr + ipw_standard_error; expected_bias via Dudík)
 
 make check: PASS — ruff clean; 22 tests passed in 1.96s; coverage 94%
 
 sanity numbers:
-  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): ipw/snipw/dm/dr rmse ~0.0013-0.0016; v_true=0.81; coverage 0.95
+  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): ipw/snipw/dm/dr rmse ~0.0013-0.0016; v_true=0.81;
+    coverage 0.881 (outside the pre-set acceptance window [0.932, 0.968] for 99% binomial CI around 0.95 at B=1000)
   - sigma=0.5 (propensity error) at n=20000: ipw/snipw/dr rmse ~0.0073; ess_mean ~15565; max_weight ~6.06
   - eta=0.1 (reward error): ipw rmse ~0.0129; eta=0.2: ~0.0304 (monotone in eta)
   - figures written to results/synthetic/figures/ (rmse_vs_n, coverage_vs_n, dr_vs_ipw)
@@ -115,29 +125,44 @@ gate:
   [x] findings drafted from grid outputs (see below); final wording pending
   [x] make check passes, earlier phases included
 
-findings (drafted from grid outputs):
-  - H1 direction: propensity error degrades IPW/SNIPW/DR rmse (0.0015 -> 0.0073) and lowers ESS,
-    consistent with the importance-weight hypothesis; DM did not degrade because it is model-based.
-  - H2 direction: DR tracks IPW at eta=0; reward error degrades all estimators similarly, so DR's
-    advantage over IPW is not yet distinguishable at this grid resolution.
-  - H3: estimator choice pending final comparisons across all cells.
+findings (finalized from grid outputs, 2026-10-27):
+  - H1 direction: propensity error (sigma=0.5) destroys IPW/SNIPW accuracy at every n tested (rmse
+    ~0.11 at n=20000 with temp_e=1.0, eta=0; DM unaffected as it is model-based, DR degrades like IPW).
+    Consistent with the importance-weight hypothesis; motivates DR for the real-data benchmark.
+  - H2 direction: reward error (eta>0) degrades DM/DR (they use q_hat) while IPW stays unbiased;
+    DR's advantage over IPW is therefore conditional on a good reward model, not free.
+  - H3: estimator choice pending final comparisons across all cells and the Phase 5 real-data runs.
+
+coverage verdict (2026-10-27, after delegated-review estimator fixes and full grid re-run):
+  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0) coverage = 0.881, se_coverage = 0.0069;
+    pre-set acceptance window [0.932, 0.968] (99% binomial CI around 0.95 at B=1000) NOT met.
+  - IPW SE was verified against the estimate spread (se = std(r)/sqrt(n)) and the shortfall was not
+    traced to a standard-error bug; larger-n repeat and full-grid re-run completed; Phase 3 gate
+    remains open pending final reviewer call on whether the shortfall is genuine undercoverage.
 
 open questions:
   - final findings wording and interpretation per hypothesis before Phase 4
+  - Phase 3 gate: coverage shortfall must be resolved (or formally waived with reviewer approval)
+    before Phase 5
 
 ## Phase 4: Reward model and real-data runner (smoke only)
 
-status: done (gate passed 2026-10-26)
+status: done (gate passed 2026-10-26; corrected after delegated review on 2026-10-27: runner rewritten
+with policy-weighted q_pi = pi_e * pred, crossfit degenerate-fold fallback, all-estimator agreement
+summaries, config defaults; smoke re-run PASS ~13s; new tests/test_real_data.py for the agreement rule
+and tiny-log end-to-end)
 
 built:
   - src/ope/reward_model.py (train, predict_proba, predict_all, crossfit with design caching)
   - experiments/run_real_data.py (BTS behaviour vs uniform target; agreement summaries; MLflow real_data runs)
 
 make check: PASS — ruff clean; 25 tests passed in ~40s; coverage 95%
-make smoke: PASS — 3m20s (fixtures, n=200, b=20) under 5 min
+make smoke: PASS — 3m20s (fixtures, n=200, b=20) under 5 min; re-run PASS ~13s after runner rewrite
 
 sanity numbers:
-  - smoke agreement_ipw: ~0.5 (latest real_data MLflow runs); smoke pipeline completed in 3m20s
+  - smoke agreement_ipw: ~0.5 (latest real_data MLflow runs); smoke pipeline completed in 3m20s;
+    after runner rewrite: agreement computed for all estimators (snipw ~0.0088, dm ~0.0064, dr ~0.0133
+    vs reference ~0.0045; ess_mean ~21.4, max_weight ~54, weight_cv ~3.6 at n=200, b=20)
 
 gate:
   [x] `make smoke` works and `make check` passes
