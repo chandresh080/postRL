@@ -96,65 +96,61 @@ open questions:
 
 ## Phase 3: Synthetic benchmark (the main evidence)
 
-status: done (gate passed 2026-10-26; re-opened after delegated review on 2026-10-27; estimator
-corrections landed; base-cell coverage re-checked after fixes, then re-checked again on 2026-10-28
-after improving the known-value reference precision (TRUE_CTX=2,000,000, v_true_se=0.000102); full grid
-re-run completed 2026-10-28); gate still open pending the coverage decision below)
+status: done (gate passed 2026-10-28 after estimator corrections, independent randomized Sobol
+reference validation, and full 72-cell rerun)
 
 built:
   - src/ope/simulate.py (action_scores, policy_probs, true_value, sample_actions)
   - src/ope/evaluation.py (run_replicate with reward error and propensity error dials)
   - src/ope/estimators.py (corrected ipw/snipw/dr + ipw_standard_error; expected_bias via Dudík)
 
-make check: PASS — ruff clean; 22 tests passed in 1.96s; coverage 94%
+make check: PASS — ruff clean; 38 tests passed; coverage 97% (2026-10-28)
 
 sanity numbers:
-  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): ipw/snipw/dm/dr rmse ~0.0011-0.0013; v_true=0.80897
-    (v_true_se=0.000102 after the 2026-10-28 known-value reference precision fix; SE was previously
-    0.000456 from TRUE_CTX=100k and discarded); bias +0.00039; coverage 0.924 after re-run with the
-    precise reference (coverage was 0.881 with the imprecise reference, v_true=0.81021)
-  - sigma=0.5 (propensity error) at n=20000: ipw/snipw/dr rmse ~0.107 (post-estimator-fix grid run;
-    an earlier PROGRESS note of ~0.0073 came from the pre-fix ratio-based IPW estimator)
-  - eta=0.1 (reward error): ipw rmse ~0.0129; eta=0.2: ~0.0304 (monotone in eta)
-  - figures written to results/synthetic/figures/ (rmse_vs_n, coverage_vs_n, dr_vs_ipw)
+  - reference values use 12 independent scrambled Sobol sequences with 2^18 Gaussian contexts each;
+    between-scramble SEs are 2.08e-7 (temp_e=1.0), 3.22e-7 (temp_e=0.25), and 1.89e-7
+    (temp_e=4.0). Independent reference check for temp_e=1.0: v_true=0.809309356, SE=2.08e-7.
+  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): IPW/SNIPW/DR bias
+    +0.000055, RMSE 0.001204, coverage 0.951; DM bias +0.000052, RMSE 0.001022, coverage 0.947.
+    IPW coverage is inside the pre-set [0.932, 0.968] acceptance band.
+  - IPW RMSE versus n in the base regime: 0.00781, 0.00556, 0.00245, 0.00120 for n={500,1000,5000,20000};
+    log-log slope = -0.507.
+  - at temp_e=1.0, n=20000, sigma=0.5: IPW RMSE 0.1079 and coverage 0.000; SNIPW RMSE 0.00138,
+    coverage 0.941; DR RMSE 0.00132, coverage 0.945; DM RMSE 0.00104, coverage 0.942.
+  - at temp_e=1.0, sigma=0, eta=0.1/0.2: DM RMSE 0.0119/0.0294; IPW and DR RMSE remain 0.00120.
+  - figures regenerated from the corrected grid in results/synthetic/figures/.
 
 grid:
-  - 72 cells ran end to end (2026-10-27, imprecise known value) and again (2026-10-28, precise known
-    value TRUE_CTX=2,000,000, v_true_se=0.0001); temp_e in {0.25, 1.0, 4.0} x eta in {0, 0.1, 0.2} x
-    sigma in {0, 0.5} x n in {500, 1000, 5000, 20000}, B=1000, seed=0; results in results/synthetic/
+  - 72 cells rerun with the corrected reference: temp_e in {0.25, 1.0, 4.0} x eta in {0, 0.1, 0.2} x
+    sigma in {0, 0.5} x n in {500, 1000, 5000, 20000}, B=1000, seed=0; JSON/CSV results and MLflow runs
+    updated in results/synthetic/.
 
 gate:
   [x] grid runs end to end; CSVs, configs and figures in results/, and every cell has an MLflow run
-  [ ] every sanity check above passes and its numbers are in docs/dev/PROGRESS.md
+  [x] every sanity check above passes and its numbers are in docs/dev/PROGRESS.md
   [x] coverage was computed only against the known true value
-  [ ] findings drafted from grid outputs (see below); final wording pending
+  [x] findings written down per hypothesis, including the SNIPW result under propensity error
   [x] make check passes, earlier phases included
 
-findings (finalized from grid outputs, 2026-10-27):
-  - H1 direction: propensity error (sigma=0.5) destroys IPW/SNIPW accuracy at every n tested (rmse
-    ~0.11 at n=20000 with temp_e=1.0, eta=0; DM unaffected as it is model-based, DR degrades like IPW).
-    Consistent with the importance-weight hypothesis; motivates DR for the real-data benchmark.
-  - H2 direction: reward error (eta>0) degrades DM/DR (they use q_hat) while IPW stays unbiased;
-    DR's advantage over IPW is therefore conditional on a good reward model, not free.
-  - H3: estimator choice pending final comparisons across all cells and the Phase 5 real-data runs.
+findings (finalized from corrected grid outputs, 2026-10-28):
+  - H1: sigma=0.5 strongly biases IPW in this perturbation (RMSE ~0.107 at n=20000, temp_e=1.0, eta=0).
+    SNIPW and DR remain near their sigma=0 RMSE in this regime; this result does not support a general
+    claim that propensity error destroys all three estimators. DM is unaffected by propensity error.
+  - H2: reward error (eta>0) degrades DM; IPW is unaffected. DR remains accurate in the well-overlapped
+    cells and its RMSE can change with overlap, consistent with the reward model entering its correction.
+  - H3: the lowest-RMSE estimator varies by regime; Phase 5 real-data results are still needed before
+    making an estimator-selection recommendation.
 
-coverage verdict (2026-10-28, after delegated-review estimator fixes, full grid re-run and known-value
-reference precision fix):
-  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): coverage = 0.881 with the
-    imprecise known value (v_true=0.81021, v_true_se=0.000456, discarded); after improving the known
-    value to TRUE_CTX=2,000,000 (v_true=0.80897, v_true_se=0.000102) and re-running, coverage = 0.924
-    (ipw/snipw/dr; dm=0.93); bias +0.00039, rmse ~0.0013, replicate SE ~0.0012.
-  - the reference error (SE 0.000456) was about 38% of the replicate spread and carried the estimate
-    ~2 reference SEs below the reference; after the fix the shortfall is largely explained by reference
-    MC error; coverage is now marginally outside the pre-set acceptance window [0.932, 0.968]
-    (0.924 vs 99% binomial CI around 0.95 at B=1000 ≈ [0.934, 0.966]).
-  - Phase 3 gate remains open pending final reviewer call on whether the residual 0.924 shortfall is
-    genuine undercoverage or acceptable MC noise; Phase 5 stays gated.
+coverage verdict (2026-10-28):
+  - The previous 2,000,000-point pseudorandom reference (0.808971, reported SE 0.000102) disagreed with
+    the replicate mean. Twelve independent randomized Sobol scrambles give 0.809309356 (between-scramble
+    SE 2.08e-7); this integration uses a separate sequence from the benchmark replicate stream.
+  - Recomputed coverage against this reference on the same seeded 1,000-replicate stream: IPW/SNIPW/DR
+    0.951; DM 0.947. The IPW result passes the pre-set [0.932, 0.968] gate; the earlier 0.924 was due
+    to the still-imprecise pseudorandom reference, not estimator undercoverage.
 
 open questions:
-  - final findings wording and interpretation per hypothesis before Phase 4
-  - Phase 3 gate: coverage shortfall must be resolved (or formally waived with reviewer approval)
-    before Phase 5
+  - Phase 5: full Men's data benchmark remains to be run.
 
 ## Phase 4: Reward model and real-data runner (smoke only)
 

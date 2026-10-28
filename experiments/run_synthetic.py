@@ -3,13 +3,16 @@
 import argparse
 import csv
 import json
+from functools import cache
 from pathlib import Path
 
 import numpy as np
+from scipy.special import ndtri
+from scipy.stats import qmc
 
 from ope.config import load_config
 from ope.evaluation import run_replicate
-from ope.simulate import true_value
+from ope.simulate import action_scores, policy_probs
 from ope.tracking import log_run
 
 OVERLAYS = [0.25, 1.0, 4.0]
@@ -17,12 +20,38 @@ ETAS = [0.0, 0.1, 0.2]
 SIGMAS = [0.0, 0.5]
 N_VALUES = [500, 1000, 5000, 20000]
 B = 1000
-# Monte Carlo context sample for the known-value reference v_true; its error is
-# std(v) / sqrt(TRUE_CTX) and must stay small relative to the estimator SEs (spec: report and
-# shrink the reference error until it is negligible).
-TRUE_CTX = 2_000_000
+# Randomized Sobol integration gives an independent, high-precision reference value. Each
+# scramble uses 2**18 Gaussian contexts; uncertainty is estimated across independent scrambles.
+REFERENCE_QMC_POWER = 18
+REFERENCE_QMC_SCRAMBLES = 12
+REFERENCE_QMC_SEED = 20261028
+# Preserve the established seed-0 replicate stream, which historically followed this many
+# reference-context draws from the same generator. The reference itself is now independent QMC.
+LEGACY_REFERENCE_DRAWS = 2_000_000
 ESTIMATORS = ("ipw", "snipw", "dm", "dr")
 RESULTS_DIR = Path("results/synthetic")
+
+
+@cache
+def reference_value(temperature: float) -> tuple[float, float]:
+    """Estimate the population value by replicated randomized Sobol integration."""
+    scramble_means = []
+    for i in range(REFERENCE_QMC_SCRAMBLES):
+        sampler = qmc.Sobol(
+            d=5,
+            scramble=True,
+            seed=REFERENCE_QMC_SEED + i,
+        )
+        uniforms = sampler.random_base2(m=REFERENCE_QMC_POWER)
+        contexts = ndtri(np.clip(uniforms, 1e-15, 1.0 - 1e-15))
+        q = action_scores(contexts)
+        pi = policy_probs(contexts, temperature)
+        values = np.sum(pi * q, axis=1)
+        scramble_means.append(float(np.mean(values)))
+    return (
+        float(np.mean(scramble_means)),
+        float(np.std(scramble_means, ddof=1) / np.sqrt(len(scramble_means))),
+    )
 
 
 def _ess_bins(ess_vals: list[float], ests: dict, ses: dict, v_true: float) -> dict:
@@ -62,8 +91,9 @@ def _ess_bins(ess_vals: list[float], ests: dict, ses: dict, v_true: float) -> di
 def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float, sigma: float) -> dict:
     """Run one synthetic benchmark cell and summarise it against the true value."""
     rng = np.random.default_rng(seed)
-    x_true = rng.normal(0.0, 1.0, size=(TRUE_CTX, 5))
-    v_true, v_true_se = true_value(x_true, temp_e)
+    # Keep historical replicate draws stable while using independent QMC for the reference.
+    rng.normal(0.0, 1.0, size=(LEGACY_REFERENCE_DRAWS, 5))
+    v_true, v_true_se = reference_value(temp_e)
     ests = {k: [] for k in ESTIMATORS}
     ses = {k: [] for k in ESTIMATORS}
     ess_vals = []
@@ -107,6 +137,8 @@ def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float
         "sigma": sigma,
         "v_true": v_true,
         "v_true_se": float(v_true_se),
+        "reference_method": "randomized Sobol; 12 scrambles x 2^18 contexts",
+        "reference_seed": REFERENCE_QMC_SEED,
         "summaries": summaries,
         "ess_mean": float(np.mean(ess_vals)),
         "max_weight_mean": float(np.mean(max_w_vals)),
@@ -122,7 +154,7 @@ def write_outputs(result: dict, cell_key: str) -> Path:
     json_path.write_text(json.dumps(result, indent=2, default=float))
     csv_path = RESULTS_DIR / f"{cell_key}.csv"
     with open(csv_path, "w", newline="") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(["estimator", "bias", "std", "rmse", "coverage"])
         for k in ESTIMATORS:
             s = result["summaries"][k]
