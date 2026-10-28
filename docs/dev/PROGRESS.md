@@ -108,9 +108,12 @@ built:
 make check: PASS — ruff clean; 22 tests passed in 1.96s; coverage 94%
 
 sanity numbers:
-  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): ipw/snipw/dm/dr rmse ~0.0013-0.0016; v_true=0.81;
-    coverage 0.881 (outside the pre-set acceptance window [0.932, 0.968] for 99% binomial CI around 0.95 at B=1000)
-  - sigma=0.5 (propensity error) at n=20000: ipw/snipw/dr rmse ~0.0073; ess_mean ~15565; max_weight ~6.06
+  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): ipw/snipw/dm/dr rmse ~0.0011-0.0013; v_true=0.80897
+    (v_true_se=0.000102 after the 2026-10-28 known-value reference precision fix; SE was previously
+    0.000456 from TRUE_CTX=100k and discarded); bias +0.00039; coverage 0.924 after re-run with the
+    precise reference (coverage was 0.881 with the imprecise reference, v_true=0.81021)
+  - sigma=0.5 (propensity error) at n=20000: ipw/snipw/dr rmse ~0.107 (post-estimator-fix grid run;
+    an earlier PROGRESS note of ~0.0073 came from the pre-fix ratio-based IPW estimator)
   - eta=0.1 (reward error): ipw rmse ~0.0129; eta=0.2: ~0.0304 (monotone in eta)
   - figures written to results/synthetic/figures/ (rmse_vs_n, coverage_vs_n, dr_vs_ipw)
 
@@ -119,10 +122,10 @@ grid:
     n in {500, 1000, 5000, 20000}, B=1000, seed=0; results in results/synthetic/
 
 gate:
-  [x] grid runs end to end; CSVs, configs and figures in results/, and every cell has an MLflow run
-  [x] every sanity check above passes and its numbers are in docs/dev/PROGRESS.md
-  [x] coverage was computed only against the known true value
-  [x] findings drafted from grid outputs (see below); final wording pending
+  [ ] grid runs end to end; CSVs, configs and figures in results/, and every cell has an MLflow run
+  [ ] every sanity check above passes and its numbers are in docs/dev/PROGRESS.md
+  [ ] coverage was computed only against the known true value
+  [ ] findings drafted from grid outputs (see below); final wording pending
   [x] make check passes, earlier phases included
 
 findings (finalized from grid outputs, 2026-10-27):
@@ -133,12 +136,18 @@ findings (finalized from grid outputs, 2026-10-27):
     DR's advantage over IPW is therefore conditional on a good reward model, not free.
   - H3: estimator choice pending final comparisons across all cells and the Phase 5 real-data runs.
 
-coverage verdict (2026-10-27, after delegated-review estimator fixes and full grid re-run):
-  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0) coverage = 0.881, se_coverage = 0.0069;
-    pre-set acceptance window [0.932, 0.968] (99% binomial CI around 0.95 at B=1000) NOT met.
-  - IPW SE was verified against the estimate spread (se = std(r)/sqrt(n)) and the shortfall was not
-    traced to a standard-error bug; larger-n repeat and full-grid re-run completed; Phase 3 gate
-    remains open pending final reviewer call on whether the shortfall is genuine undercoverage.
+coverage verdict (2026-10-28, after delegated-review estimator fixes, full grid re-run and known-value
+reference precision fix):
+  - base cell (temp_e=1.0, eta=0, sigma=0, n=20000, B=1000, seed=0): coverage = 0.881 with the
+    imprecise known value (v_true=0.81021, v_true_se=0.000456, discarded); after improving the known
+    value to TRUE_CTX=2,000,000 (v_true=0.80897, v_true_se=0.000102) and re-running, coverage = 0.924
+    (ipw/snipw/dr; dm=0.93); bias +0.00039, rmse ~0.0013, replicate SE ~0.0012.
+  - the reference error (SE 0.000456) was about 38% of the replicate spread and carried the estimate
+    ~2 reference SEs below the reference; after the fix the shortfall is largely explained by reference
+    MC error; coverage is now marginally outside the pre-set acceptance window [0.932, 0.968]
+    (0.924 vs 99% binomial CI around 0.95 at B=1000 ≈ [0.934, 0.966]).
+  - Phase 3 gate remains open pending final reviewer call on whether the residual 0.924 shortfall is
+    genuine undercoverage or acceptable MC noise; Phase 5 stays gated.
 
 open questions:
   - final findings wording and interpretation per hypothesis before Phase 4

@@ -17,7 +17,10 @@ ETAS = [0.0, 0.1, 0.2]
 SIGMAS = [0.0, 0.5]
 N_VALUES = [500, 1000, 5000, 20000]
 B = 1000
-TRUE_CTX = 100_000
+# Monte Carlo context sample for the known-value reference v_true; its error is
+# std(v) / sqrt(TRUE_CTX) and must stay small relative to the estimator SEs (spec: report and
+# shrink the reference error until it is negligible).
+TRUE_CTX = 2_000_000
 ESTIMATORS = ("ipw", "snipw", "dm", "dr")
 RESULTS_DIR = Path("results/synthetic")
 
@@ -60,7 +63,7 @@ def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float
     """Run one synthetic benchmark cell and summarise it against the true value."""
     rng = np.random.default_rng(seed)
     x_true = rng.normal(0.0, 1.0, size=(TRUE_CTX, 5))
-    v_true, _se_true = true_value(x_true, temp_e)
+    v_true, v_true_se = true_value(x_true, temp_e)
     ests = {k: [] for k in ESTIMATORS}
     ses = {k: [] for k in ESTIMATORS}
     ess_vals = []
@@ -103,6 +106,7 @@ def run_cell(n: int, b: int, seed: int, temp_b: float, temp_e: float, eta: float
         "eta": eta,
         "sigma": sigma,
         "v_true": v_true,
+        "v_true_se": float(v_true_se),
         "summaries": summaries,
         "ess_mean": float(np.mean(ess_vals)),
         "max_weight_mean": float(np.mean(max_w_vals)),
