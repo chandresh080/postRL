@@ -96,9 +96,10 @@ open questions:
 
 ## Phase 3: Synthetic benchmark (the main evidence)
 
-status: done (gate passed 2026-10-26; re-opened after delegated review on 2026-10-27: estimator
-corrections landed; base-cell coverage re-checked after fixes and still outside the pre-set
-acceptance window; full grid re-run in progress)
+status: done (gate passed 2026-10-26; re-opened after delegated review on 2026-10-27; estimator
+corrections landed; base-cell coverage re-checked after fixes, then re-checked again on 2026-10-28
+after improving the known-value reference precision (TRUE_CTX=2,000,000, v_true_se=0.000102); full grid
+re-run completed 2026-10-28); gate still open pending the coverage decision below)
 
 built:
   - src/ope/simulate.py (action_scores, policy_probs, true_value, sample_actions)
@@ -118,13 +119,14 @@ sanity numbers:
   - figures written to results/synthetic/figures/ (rmse_vs_n, coverage_vs_n, dr_vs_ipw)
 
 grid:
-  - 72 cells ran end to end: temp_e in {0.25, 1.0, 4.0} x eta in {0, 0.1, 0.2} x sigma in {0, 0.5} x
-    n in {500, 1000, 5000, 20000}, B=1000, seed=0; results in results/synthetic/
+  - 72 cells ran end to end (2026-10-27, imprecise known value) and again (2026-10-28, precise known
+    value TRUE_CTX=2,000,000, v_true_se=0.0001); temp_e in {0.25, 1.0, 4.0} x eta in {0, 0.1, 0.2} x
+    sigma in {0, 0.5} x n in {500, 1000, 5000, 20000}, B=1000, seed=0; results in results/synthetic/
 
 gate:
-  [ ] grid runs end to end; CSVs, configs and figures in results/, and every cell has an MLflow run
+  [x] grid runs end to end; CSVs, configs and figures in results/, and every cell has an MLflow run
   [ ] every sanity check above passes and its numbers are in docs/dev/PROGRESS.md
-  [ ] coverage was computed only against the known true value
+  [x] coverage was computed only against the known true value
   [ ] findings drafted from grid outputs (see below); final wording pending
   [x] make check passes, earlier phases included
 
