@@ -30,6 +30,16 @@ generator:
     infeasible_capacity: 0.09
     infeasible_emissions: 0.09
 
+  # OOD is a joint covariate shift in demand, capacities, costs and emissions.
+  # Keep the zero-demand edge case in train/validation, not in the OOD cohort.
+  split_family_mix:
+    ood_test:
+      feasible: 0.65263158
+      boundary: 0.08421053
+      zero_capacity: 0.07368421
+      infeasible_capacity: 0.09473684
+      infeasible_emissions: 0.09473684
+
   distributions:
     in_distribution:
       demand: {low: 15.0, high: 90.0}
