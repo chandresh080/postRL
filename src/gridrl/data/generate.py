@@ -321,7 +321,7 @@ def _generate_split(
 ) -> tuple[DatasetRecord, ...]:
     rng = np.random.default_rng(derive_split_seed(config.seed, split_name))
     spec = config.distributions[split.distribution]
-    counts = _allocate_counts(split.size, dict(config.family_mix))
+    counts = _allocate_counts(split.size, config.family_mix_for_split(split_name))
     records: list[DatasetRecord] = []
 
     for family in FAMILY_ORDER:
