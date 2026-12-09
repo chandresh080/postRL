@@ -172,7 +172,7 @@ class ExperimentSpec:
 @dataclass(frozen=True)
 class ModelSpec:
     model_id: str = "Qwen/Qwen2.5-1.5B-Instruct"
-    revision: str = "main"
+    revision: str = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
     trust_remote_code: bool = False
     torch_dtype: str = T4_COMPUTE_DTYPE
     device_map: str = "auto"
