@@ -28,12 +28,12 @@ from gridrl.training.modeling import (
     initialize_distributed,
 )
 from gridrl.training.sft import (
+    _trainer_classes,
     batch_fingerprint,
     build_training_arguments,
     resolve_project_root,
     resolve_training_paths,
     write_rank_zero_json,
-    _trainer_classes,
 )
 
 DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4.yaml")
