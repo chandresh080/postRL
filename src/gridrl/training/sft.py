@@ -276,15 +276,50 @@ def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path
         "ddp_timeout": 1800,
     }
     parameters = set(inspect.signature(TrainingArguments.__init__).parameters)
-    kwargs = {key: value for key, value in kwargs.items() if key in parameters}
-    for strategy_key in ("eval_strategy", "evaluation_strategy"):
-        candidate = dict(kwargs)
-        candidate[strategy_key] = "steps"
-        try:
-            return TrainingArguments(**candidate)
-        except TypeError:
-            continue
-    return TrainingArguments(**kwargs)
+    required = {
+        "output_dir",
+        "per_device_train_batch_size",
+        "per_device_eval_batch_size",
+        "gradient_accumulation_steps",
+        "learning_rate",
+        "num_train_epochs",
+        "max_steps",
+        "fp16",
+        "bf16",
+        "gradient_checkpointing",
+        "gradient_checkpointing_kwargs",
+        "eval_steps",
+        "save_steps",
+        "save_strategy",
+        "seed",
+        "data_seed",
+        "remove_unused_columns",
+        "label_names",
+        "ddp_find_unused_parameters",
+        "ddp_backend",
+        "ddp_timeout",
+    }
+    missing = sorted(required - parameters)
+    strategy_key = next(
+        (key for key in ("eval_strategy", "evaluation_strategy") if key in parameters),
+        None,
+    )
+    if missing:
+        raise SFTError(
+            "installed transformers.TrainingArguments does not expose required "
+            f"PostRL settings: {missing}"
+        )
+    if strategy_key is None:
+        raise SFTError(
+            "installed transformers.TrainingArguments exposes neither "
+            "eval_strategy nor evaluation_strategy"
+        )
+
+    effective_kwargs = {
+        key: value for key, value in kwargs.items() if key in parameters
+    }
+    effective_kwargs[strategy_key] = "steps"
+    return TrainingArguments(**effective_kwargs)
 
 
 def batch_fingerprint(inputs: Mapping[str, Any]) -> dict[str, Any] | None:
