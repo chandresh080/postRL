@@ -15,7 +15,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -483,6 +483,9 @@ def _distributed_audit_callback() -> Any:
                 "world_size": self.context.world_size,
                 "gpu_name": self._gpu_name(),
                 "device": str(next(self.model.parameters()).device),
+                "parameter_count": sum(
+                    parameter.numel() for parameter in self.model.parameters()
+                ),
                 "trainable_parameter_count": sum(
                     parameter.numel()
                     for parameter in self.model.parameters()
@@ -572,6 +575,238 @@ def _checksum_interval(config: SFTExperimentConfig) -> int:
     if config.training.max_steps != -1 and config.training.max_steps <= 8:
         return 1
     return max(1, config.training.logging_steps)
+
+
+
+def _rank_zero_call(
+    context: DistributedContext,
+    label: str,
+    operation: Callable[[], Any],
+) -> Any:
+    """Run shared work on rank zero and propagate Python exceptions to all ranks."""
+    result = None
+    error = None
+    if context.is_main_process:
+        try:
+            result = operation()
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+
+    outcomes = (
+        gather_checksums({"error": error, "result": result})
+        if context.is_distributed
+        else [{"error": error, "result": result}]
+    )
+    primary = outcomes[0]
+    if primary.get("error") is not None:
+        raise SFTError(f"{label} failed on rank zero: {primary['error']}")
+    return primary.get("result")
+
+
+def _training_acceptance_gates(
+    rank_reports: list[dict[str, Any]],
+    *,
+    context: DistributedContext,
+    config: SFTExperimentConfig,
+    effective_batch: int,
+    initial_parameter_checksums_match: bool,
+    final_parameter_checksums_match: bool,
+    first_batches_distinct: bool,
+    parameter_delta: Mapping[str, Any],
+    adapter_files: Mapping[str, Any],
+    reload_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return explicit smoke/full-run gates; never infer success from Trainer status."""
+    gates: dict[str, dict[str, Any]] = {}
+
+    def add(name: str, passed: bool, detail: str) -> None:
+        gates[name] = {"passed": bool(passed), "detail": detail}
+
+    world_size = context.world_size
+    reports_complete = len(rank_reports) == world_size
+    add(
+        "process_count",
+        reports_complete,
+        f"expected {world_size} rank reports; received {len(rank_reports)}",
+    )
+
+    rank_mapping_ok = reports_complete
+    replica_counts: set[int] = set()
+    for expected_rank, report in enumerate(rank_reports):
+        rank_mapping_ok = rank_mapping_ok and (
+            report.get("rank") == expected_rank
+            and report.get("local_rank") == expected_rank
+            and report.get("world_size") == world_size
+            and report.get("device") == f"cuda:{expected_rank}"
+            and int(report.get("trainable_parameter_count") or 0) > 0
+            and int(report.get("parameter_count") or 0)
+            > int(report.get("trainable_parameter_count") or 0)
+        )
+        replica_counts.add(int(report.get("parameter_count") or 0))
+        if config.experiment.require_t4:
+            rank_mapping_ok = rank_mapping_ok and "T4" in str(report.get("gpu_name", ""))
+    rank_mapping_ok = rank_mapping_ok and len(replica_counts) == 1
+    add(
+        "full_replica_per_rank",
+        rank_mapping_ok,
+        "each rank must own one complete CUDA model replica, with LoRA parameters "
+        "trainable and matching model parameter counts",
+    )
+
+    add(
+        "initial_replicas_match",
+        initial_parameter_checksums_match,
+        "initial trainable parameter checksums must match across all ranks",
+    )
+    add(
+        "final_replicas_match",
+        final_parameter_checksums_match,
+        "final trainable parameter checksums must match across all ranks",
+    )
+
+    minimum_optimizer_steps = 2
+    optimizer_steps = [int(report.get("optimizer_steps") or 0) for report in rank_reports]
+    optimizer_steps_ok = (
+        reports_complete
+        and all(step >= minimum_optimizer_steps for step in optimizer_steps)
+        and len(set(optimizer_steps)) == 1
+    )
+    add(
+        "optimizer_updates",
+        optimizer_steps_ok,
+        f"each rank must complete at least {minimum_optimizer_steps} real optimizer "
+        f"steps; observed per rank: {optimizer_steps}",
+    )
+
+    minimum_gradient_checks = (
+        2 if _checksum_interval(config) == 1 else 1
+    )
+    sync_lists = [report.get("gradient_sync", []) for report in rank_reports]
+    sync_counts = [len(items) if isinstance(items, list) else 0 for items in sync_lists]
+    gradient_checks_ok = (
+        reports_complete
+        and all(count >= minimum_gradient_checks for count in sync_counts)
+        and len(set(sync_counts)) == 1
+    )
+    gradient_detail = (
+        f"expected at least {minimum_gradient_checks} synchronized gradient checks "
+        f"on each rank; observed counts: {sync_counts}"
+    )
+    if gradient_checks_ok:
+        for step_index in range(sync_counts[0]):
+            per_rank = [items[step_index] for items in sync_lists]
+            check_sets = [item.get("rank_checksums", []) for item in per_rank]
+            if any(
+                item.get("synchronised") is not True
+                or len(item.get("rank_checksums", [])) != world_size
+                for item in per_rank
+            ):
+                gradient_checks_ok = False
+                gradient_detail = f"gradient synchronization failed at audit index {step_index}"
+                break
+            reference_hashes = [
+                item.get("sha256") for item in check_sets[0]
+            ]
+            if (
+                any(value is None for value in reference_hashes)
+                or any(
+                    [entry.get("sha256") for entry in check_set] != reference_hashes
+                    for check_set in check_sets[1:]
+                )
+            ):
+                gradient_checks_ok = False
+                gradient_detail = (
+                    f"ranks disagree on gathered gradient checksums at audit index {step_index}"
+                )
+                break
+            for rank_index, record in enumerate(per_rank):
+                local = record.get("gradient", {})
+                gathered_local = check_sets[rank_index][rank_index]
+                local_sha = local.get("sha256")
+                if local_sha != gathered_local.get("sha256"):
+                    gradient_checks_ok = False
+                    gradient_detail = (
+                        f"rank {rank_index} local gradient differs from gathered checksum "
+                        f"at audit index {step_index}"
+                    )
+                    break
+                if (
+                    int(local.get("expected_tensor_count") or 0) <= 0
+                    or int(local.get("tensor_count") or 0)
+                    != int(local.get("expected_tensor_count") or 0)
+                    or int(local.get("missing_tensor_count") or 0) != 0
+                    or int(local.get("non_finite_tensor_count") or 0) != 0
+                    or int(local.get("nonzero_tensor_count") or 0) <= 0
+                    or not math.isfinite(float(local.get("l2_norm") or 0.0))
+                    or float(local.get("l2_norm") or 0.0) <= 0.0
+                ):
+                    gradient_checks_ok = False
+                    gradient_detail = (
+                        f"rank {rank_index} has missing, non-finite, empty or zero gradients "
+                        f"at audit index {step_index}"
+                    )
+                    break
+            if not gradient_checks_ok:
+                break
+    add("synchronized_gradients", gradient_checks_ok, gradient_detail)
+
+    add(
+        "distinct_rank_batches",
+        first_batches_distinct,
+        "the first training batch fingerprint must be present on every rank and "
+        "different between ranks (single-rank runs require one observed batch)",
+    )
+
+    delta_norm = float(parameter_delta.get("l2_norm") or 0.0)
+    changed_parameters = int(parameter_delta.get("changed_parameters") or 0)
+    delta_ok = math.isfinite(delta_norm) and delta_norm > 0.0 and changed_parameters > 0
+    add(
+        "nonzero_parameter_update",
+        delta_ok,
+        f"parameter delta L2={delta_norm:.6g}; changed tensors={changed_parameters}",
+    )
+
+    adapter_ok = (
+        int(adapter_files.get("weight_bytes") or 0) > 0
+        and bool(adapter_files.get("weights"))
+        and bool(adapter_files.get("config"))
+    )
+    add(
+        "adapter_saved",
+        adapter_ok,
+        "adapter config and non-empty adapter weights must exist",
+    )
+
+    if config.training.strict_reload_check:
+        reload_ok = (
+            reload_report.get("matches_in_memory_adapter") is True
+            and reload_report.get("deterministic_reload") is True
+        )
+        reload_detail = "reloaded adapter output must match the in-memory adapter and repeat deterministically"
+    else:
+        reload_ok = True
+        reload_detail = "strict reload check is disabled in this configuration"
+    add("adapter_reload", reload_ok, reload_detail)
+
+    vram_ok = reports_complete and all(
+        report.get("peak_allocated_bytes") is not None
+        and report.get("peak_reserved_bytes") is not None
+        for report in rank_reports
+    )
+    add(
+        "rank_vram_metadata",
+        vram_ok,
+        "each rank must report peak allocated and reserved GPU memory",
+    )
+
+    batch_ok = effective_batch == config.distributed.effective_batch_size
+    add(
+        "effective_global_batch",
+        batch_ok,
+        f"configured effective batch={config.distributed.effective_batch_size}; "
+        f"observed arithmetic={effective_batch}",
+    )
+    return gates
 
 
 def _prepare_distributed_context(
