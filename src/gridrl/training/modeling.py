@@ -676,7 +676,7 @@ def load_base_model(
         revision=spec.revision,
         trust_remote_code=spec.trust_remote_code,
         quantization_config=bnb_config,
-        torch_dtype=_torch_dtype(torch, spec.torch_dtype),
+        dtype=_torch_dtype(torch, spec.torch_dtype),
         device_map=resolved_device_map,
         attn_implementation=spec.attn_implementation,
     )
@@ -697,6 +697,12 @@ def load_base_model(
         parameter.numel() for parameter in model.parameters() if parameter.requires_grad
     )
     resolved_revision = getattr(model.config, "_commit_hash", None)
+    if not resolved_revision:
+        requested_revision = spec.revision.lower()
+        if len(requested_revision) == 40 and all(
+            character in "0123456789abcdef" for character in requested_revision
+        ):
+            resolved_revision = requested_revision
     return ModelBundle(
         model=model,
         model_id=spec.model_id,
