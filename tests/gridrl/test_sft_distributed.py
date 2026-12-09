@@ -126,6 +126,7 @@ def _install_fake_accelerate(
                     init_method="env://",
                     world_size=int(os.environ.get("WORLD_SIZE", "1")),
                     rank=int(os.environ.get("RANK", "0")),
+                    **kwargs,
                 )
                 fake_torch._partial_state_initialized = True
             self.num_processes = fake_torch._world_size
