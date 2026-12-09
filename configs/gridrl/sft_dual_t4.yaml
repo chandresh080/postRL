@@ -49,7 +49,7 @@ experiment:
 
 model:
   model_id: Qwen/Qwen2.5-1.5B-Instruct
-  revision: main
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
   trust_remote_code: false
   torch_dtype: float16
   # Placeholder for documentation; run_sft resolves cuda:{LOCAL_RANK} per process.
