@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..environment.parser import parse_response
+from ..data.dataset import build_target, render_prompt
 from ..environment.schema import DEFAULT_TOLERANCE, EnergyTask
 from ..environment.validator import check_allocation
 from .config import DataSpec
@@ -274,6 +275,10 @@ def format_sft_example(
 def validate_record_target(record: Any, tolerance: float = DEFAULT_TOLERANCE) -> None:
     """Check that a generated record has a schema-valid, solver-consistent target."""
     task: EnergyTask = record.task
+    if record.prompt != render_prompt(task):
+        raise SFTDataError(f"{task.task_id}: prompt does not match the canonical task template")
+    if record.target != build_target(task, record.reference):
+        raise SFTDataError(f"{task.task_id}: target is not the canonical reference target")
     parsed = parse_response(record.target)
     if not parsed.schema_ok or parsed.prediction is None:
         raise SFTDataError(f"{task.task_id}: target is not schema-valid JSON")
@@ -288,6 +293,11 @@ def validate_record_target(record: Any, tolerance: float = DEFAULT_TOLERANCE) ->
             raise SFTDataError(f"{task.task_id}: target allocation differs from reference")
         if not check_allocation(task, reference.allocation, tolerance).valid:
             raise SFTDataError(f"{task.task_id}: reference allocation is physically invalid")
+        expected_cost = reference.allocation.cost(task)
+        if reference.objective_value is None or abs(expected_cost - reference.objective_value) > (
+            tolerance * max(1.0, abs(expected_cost), abs(reference.objective_value or 0.0))
+        ):
+            raise SFTDataError(f"{task.task_id}: reference objective does not match allocation cost")
     else:
         if reference.infeasibility_reason is None:
             raise SFTDataError(f"{task.task_id}: infeasible reference has no reason")
