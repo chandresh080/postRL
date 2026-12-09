@@ -9,6 +9,7 @@ artefact ownership and the torchrun command line.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -67,6 +68,7 @@ def _fake_torch(
         "init_process_group": [],
         "destroy_process_group": [],
         "barrier": [],
+        "partial_state": [],
     }
 
     def get_device_properties(index: int) -> types.SimpleNamespace:
@@ -77,6 +79,7 @@ def _fake_torch(
 
     module._world_size = gpu_count
     module._initialized = False
+    module._partial_state_initialized = False
 
     def init_process_group(**kwargs: object) -> None:
         calls["init_process_group"].append(kwargs)
@@ -104,6 +107,40 @@ def _fake_torch(
 
 def _install_torch(monkeypatch: pytest.MonkeyPatch, fake: types.ModuleType) -> None:
     monkeypatch.setitem(sys.modules, "torch", fake)
+
+
+def _install_fake_accelerate(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_torch: types.ModuleType,
+) -> None:
+    module = types.ModuleType("accelerate")
+
+    class FakePartialState:
+        def __init__(self, backend: str) -> None:
+            fake_torch._calls["partial_state"].append(backend)
+            if not fake_torch._partial_state_initialized:
+                local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+                fake_torch.cuda.set_device(local_rank)
+                fake_torch.distributed.init_process_group(
+                    backend=backend,
+                    init_method="env://",
+                    world_size=int(os.environ.get("WORLD_SIZE", "1")),
+                    rank=int(os.environ.get("RANK", "0")),
+                )
+                fake_torch._partial_state_initialized = True
+            self.num_processes = fake_torch._world_size
+            self.process_index = int(os.environ.get("RANK", "0"))
+            self.local_process_index = int(os.environ.get("LOCAL_RANK", "0"))
+            self.device = types.SimpleNamespace(
+                type="cuda",
+                index=self.local_process_index,
+            )
+
+        def wait_for_everyone(self) -> None:
+            fake_torch._calls["barrier"].append(True)
+
+    module.PartialState = FakePartialState
+    monkeypatch.setitem(sys.modules, "accelerate", module)
 
 
 # --- Environment and device resolution ---
@@ -243,17 +280,23 @@ def test_preflight_rejects_out_of_range_gpu_index(
 # --- Process-group assignment ---
 
 
-def test_initialize_distributed_assigns_device_and_initialises_once(
+def test_initialize_distributed_assigns_device_and_reuses_accelerate_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _fake_torch()
     _install_torch(monkeypatch, fake)
+    _install_fake_accelerate(monkeypatch, fake)
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     context = DistributedContext(
         local_rank=1, global_rank=1, world_size=2, local_world_size=2
     )
     initialize_distributed(context)
     initialize_distributed(context)
-    assert fake._calls["set_device"] == [1, 1]
+    assert fake._calls["set_device"] == [1]
+    assert fake._calls["partial_state"] == ["nccl", "nccl"]
     assert len(fake._calls["init_process_group"]) == 1
     assert fake._calls["init_process_group"][0]["backend"] == "nccl"
     assert fake._calls["init_process_group"][0]["rank"] == 1
@@ -265,7 +308,12 @@ def test_initialize_distributed_rejects_world_size_mismatch(
     fake = _fake_torch()
     fake._world_size = 1
     _install_torch(monkeypatch, fake)
-    with pytest.raises(HardwareError, match="does not match"):
+    _install_fake_accelerate(monkeypatch, fake)
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    with pytest.raises(HardwareError, match="Accelerate world size"):
         initialize_distributed(
             DistributedContext(local_rank=1, global_rank=1, world_size=2)
         )
