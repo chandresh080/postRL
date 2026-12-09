@@ -459,14 +459,42 @@ def parameter_checksum(model: Any, *, trainable_only: bool = True) -> dict[str, 
 
 
 def gradient_checksum(model: Any, *, trainable_only: bool = True) -> dict[str, Any]:
-    """Checksum of gradients captured after DDP synchronisation."""
+    """Checksum gradients and report missing/non-finite trainable parameters."""
+    torch = _require_torch()
+    parameters = [
+        (name, parameter)
+        for name, parameter in model.named_parameters()
+        if not trainable_only or parameter.requires_grad
+    ]
+    missing = [name for name, parameter in parameters if parameter.grad is None]
     tensors = [
         (name, parameter.grad)
-        for name, parameter in model.named_parameters()
-        if (not trainable_only or parameter.requires_grad)
-        and parameter.grad is not None
+        for name, parameter in parameters
+        if parameter.grad is not None
     ]
-    return _checksum(tensors)
+    non_finite = [
+        name
+        for name, gradient in tensors
+        if not bool(torch.isfinite(gradient).all().item())
+    ]
+    nonzero = sum(
+        1
+        for _, gradient in tensors
+        if float(torch.linalg.vector_norm(gradient.detach().float())) > 0.0
+    )
+    checksum = _checksum(tensors)
+    checksum.update(
+        {
+            "expected_tensor_count": len(parameters),
+            "missing_parameter_names": missing,
+            "missing_tensor_count": len(missing),
+            "finite_tensor_count": len(tensors) - len(non_finite),
+            "non_finite_parameter_names": non_finite,
+            "non_finite_tensor_count": len(non_finite),
+            "nonzero_tensor_count": nonzero,
+        }
+    )
+    return checksum
 
 
 def gather_checksums(local: Mapping[str, Any]) -> list[dict[str, Any]]:
