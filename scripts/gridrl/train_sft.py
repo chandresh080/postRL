@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument(
+        "--regenerate-dataset",
+        action="store_true",
+        help="rebuild the complete dataset instead of reusing the existing manifest",
+    )
+    parser.add_argument(
         "--local-rank",
         type=int,
         default=None,
@@ -65,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             resume_from_checkpoint=args.resume_from_checkpoint,
             overwrite=args.overwrite,
+            regenerate_dataset=args.regenerate_dataset,
         )
     except (DependencyError, HardwareError, SFTError) as exc:
         print(f"error: {exc}", file=sys.stderr)
