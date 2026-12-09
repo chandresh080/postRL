@@ -312,7 +312,8 @@ def _trainer_classes() -> tuple[Any, Any]:
     class LossRecordingTrainer(Trainer):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
-            self.loss_history: list[float] = []
+            self.training_loss_history: list[float] = []
+            self.evaluation_loss_history: list[float] = []
             self.distributed_audit: Any = None
 
         def training_step(self, model: Any, inputs: Any, *args: Any, **kwargs: Any) -> Any:
@@ -332,7 +333,12 @@ def _trainer_classes() -> tuple[Any, Any]:
                 model, inputs, return_outputs=True, **kwargs
             )
             if loss is not None:
-                self.loss_history.append(float(loss.detach().float().item()))
+                value = float(loss.detach().float().item())
+                history = (
+                    self.training_loss_history if model.training
+                    else self.evaluation_loss_history
+                )
+                history.append(value)
             return (loss, outputs) if return_outputs else loss
 
     class GradientAuditCallback(TrainerCallback):
@@ -836,7 +842,8 @@ def run_sft(
                 "seconds": training_seconds,
                 "metrics": dict(train_output.metrics),
                 "log_history": list(trainer.state.log_history),
-                "losses": trainer.loss_history,
+                "losses": trainer.training_loss_history,
+                "evaluation_losses": trainer.evaluation_loss_history,
                 "gradient_audit": gradient_audit.to_dict(),
                 "validation_metrics": dict(validation_metrics),
                 "parameter_delta": delta,
