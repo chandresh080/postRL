@@ -107,6 +107,15 @@ def test_targets_match_reference(bundle) -> None:
             assert parsed.prediction.reason == record.reference.infeasibility_reason
 
 
+def test_sft_ood_mix_excludes_zero_demand_cases() -> None:
+    config = GeneratorConfig.from_yaml("configs/gridrl/sft_smoke.yaml")
+    generated = generate_dataset(config)
+    train_families = {record.task.family for record in generated.splits["train"]}
+    ood_families = {record.task.family for record in generated.splits["ood_test"]}
+    assert "zero_demand" in train_families
+    assert "zero_demand" not in ood_families
+
+
 def test_ood_split_is_meaningfully_separated(bundle) -> None:
     train = [record for record in bundle.splits["train"] if record.reference.feasible]
     ood = [record for record in bundle.splits["ood_test"] if record.reference.feasible]
