@@ -52,18 +52,31 @@ Open the notebook and keep the defaults:
 RUN_BASE_EVAL = True
 RUN_FULL = False
 OVERWRITE = False
+OVERWRITE_EVALUATIONS = False
+RESET_OUTPUTS = False
+FULL_RESUME_FROM_CHECKPOINT = None
 ```
+
+The notebook reuses a completed smoke run or evaluation only after checking its
+configuration, dataset manifest, model revision and adapter path. This supports a
+kernel restart without repeating completed smoke training. Set
+`OVERWRITE_EVALUATIONS = True` to rebuild evaluation outputs without retraining.
+Set `RESET_OUTPUTS = True` for a clean rerun; when `RUN_FULL = True`, this clears
+both smoke and full output directories. Do not combine output reset with checkpoint
+resume.
 
 Run the cells in order:
 
-1. Source and run switches
-2. Hardware and NCCL preflight
-3. Configuration and smoke dataset generation/audit
-4. Base-model evaluation
-5. DDP smoke run through torchrun
-6. SFT adapter evaluation
-7. Base-vs-SFT comparison
-8. Artefact listing
+1. Runtime dependency and accelerator preflight
+2. Source archive verification and run switches
+3. Hardware and NCCL preflight
+4. Configuration and smoke dataset generation/audit
+5. Model and quantisation configuration
+6. Base-model evaluation
+7. DDP smoke run through torchrun
+8. SFT adapter evaluation
+9. Base-vs-SFT comparison
+10. Artefact listing
 
 The smoke cell launches:
 
@@ -139,18 +152,20 @@ Checkpoints are written under:
 /kaggle/working/voltrl_artifacts/dual_full/checkpoints/checkpoint-*
 ```
 
-Set in the experiment YAML:
+In the notebook setup cell, set:
 
-```yaml
-training:
-  resume_from_checkpoint: "auto"
+```python
+FULL_RESUME_FROM_CHECKPOINT = "auto"
 ```
 
-or pass `--resume-from-checkpoint auto` / an explicit path to `train_sft.py`. Every rank
-resolves the same path before any model is loaded, and a resolved checkpoint permits the
-interrupted run's metadata files to be rewritten. `run_sft` accepts `null`, `true`,
-`"auto"` or a path. A completed run still refuses to be overwritten unless `OVERWRITE =
-True`; use a fresh output directory or an explicit overwrite for a deliberate rerun.
+Then rerun the notebook from the beginning without setting `RESET_OUTPUTS = True`.
+The notebook revalidates and reuses the completed smoke run, reuses completed evaluation
+outputs where their provenance still matches, and passes the resume request to the
+two-process launcher. Alternatively, set `training.resume_from_checkpoint: "auto"` in
+the experiment YAML or pass `--resume-from-checkpoint auto` / an explicit path to
+`train_sft.py`. Every rank resolves the same checkpoint before loading the model.
+A completed full run is reused rather than resumed; use `OVERWRITE = True` for a
+deliberate fresh training run.
 
 ## 7. Inspect and export artefacts
 
