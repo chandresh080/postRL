@@ -8,6 +8,8 @@ solver-verified rather than heuristic.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,7 +33,15 @@ from ..environment.validator import (
     minimum_emissions_kg,
 )
 from ..utils.reproducibility import derive_split_seed
-from .dataset import DatasetRecord, build_target, render_prompt, write_jsonl, write_metadata
+from .dataset import (
+    DATASET_SCHEMA_VERSION,
+    PROMPT_VERSION,
+    DatasetRecord,
+    build_target,
+    render_prompt,
+    write_jsonl,
+    write_metadata,
+)
 
 CAPACITY_FIELDS: tuple[str, ...] = (
     "solar_capacity_mw",
@@ -360,9 +370,26 @@ class DatasetBundle:
     def write(self, directory: str | Path) -> None:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        split_files: dict[str, dict[str, Any]] = {}
         for split_name, records in self.splits.items():
-            write_jsonl(directory / f"{split_name}.jsonl", records)
-        write_metadata(directory / "dataset_meta.json", self.metadata)
+            path = directory / f"{split_name}.jsonl"
+            count = write_jsonl(path, records)
+            split_files[split_name] = {
+                "path": path.name,
+                "count": count,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        metadata = dict(self.metadata)
+        config_payload = json.dumps(
+            self.config.to_dict(), sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        metadata["manifest"] = {
+            "schema_version": DATASET_SCHEMA_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "config_sha256": hashlib.sha256(config_payload).hexdigest(),
+            "split_files": split_files,
+        }
+        write_metadata(directory / "dataset_meta.json", metadata)
 
 
 def _metadata(config: GeneratorConfig, splits: dict[str, tuple[DatasetRecord, ...]]) -> dict[str, Any]:
