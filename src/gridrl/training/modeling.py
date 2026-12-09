@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+from datetime import timedelta
 import importlib.metadata
 import json
 import math
@@ -413,7 +414,7 @@ def initialize_distributed(
             "accelerate is required to initialise the distributed training state"
         ) from exc
 
-    state = PartialState(backend=backend)
+    state = PartialState(backend=backend, timeout=timedelta(seconds=1800))
     if not torch.distributed.is_initialized():
         raise HardwareError("Accelerate did not initialise the distributed process group")
     if state.num_processes != context.world_size:
