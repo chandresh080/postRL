@@ -8,6 +8,7 @@ Checks leakage, solver references, target JSON and label consistency.  Run with:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -93,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(entry, dict) or entry.get("path") != split_path.name:
             print(f"invalid manifest entry for split: {line}")
             return 1
-        digest = __import__("hashlib").sha256(split_path.read_bytes()).hexdigest()
+        digest = hashlib.sha256(split_path.read_bytes()).hexdigest()
         if digest != entry.get("sha256"):
             print(f"split hash mismatch: {line}")
             return 1
