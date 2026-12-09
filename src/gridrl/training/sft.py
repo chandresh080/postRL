@@ -36,7 +36,6 @@ from .modeling import (
     collect_environment,
     destroy_process_group,
     device_map_for_context,
-    distributed_barrier,
     distributed_preflight,
     gather_checksums,
     generate_greedy_ids,
@@ -837,6 +836,14 @@ def _training_acceptance_report(
             f"weight bytes={adapter_files.get('weight_bytes')}"
         ),
     )
+    reload_detail = (
+        "strict reload disabled"
+        if not config.training.strict_reload_check
+        else (
+            f"matches in-memory={reload_report.get('matches_in_memory_adapter')}, "
+            f"deterministic={reload_report.get('deterministic_reload')}"
+        )
+    )
     record(
         "adapter_reload",
         (
@@ -846,16 +853,7 @@ def _training_acceptance_report(
                 and bool(reload_report.get("deterministic_reload"))
             )
         ),
-        (
-            (
-                "strict reload disabled"
-                if not config.training.strict_reload_check
-                else (
-                    f"matches in-memory={reload_report.get('matches_in_memory_adapter')}, "
-                    f"deterministic={reload_report.get('deterministic_reload')}"
-                )
-            )
-        ),
+        reload_detail,
     )
 
     return {
@@ -864,6 +862,39 @@ def _training_acceptance_report(
         "failures": failures,
     }
 
+
+
+def _prepare_distributed_context(
+    config: SFTExperimentConfig,
+) -> tuple[DistributedContext, Any]:
+    """Validate the launcher and initialise process state through Accelerate."""
+    context = DistributedContext.from_env()
+    if config.distributed.enabled:
+        if context.world_size != config.distributed.world_size:
+            raise SFTError(
+                f"dual-T4 configuration requires WORLD_SIZE="
+                f"{config.distributed.world_size}, found {context.world_size}; "
+                "launch with: torchrun --standalone --nnodes=1 "
+                f"--nproc-per-node={config.distributed.world_size} "
+                "scripts/gridrl/train_sft.py ..."
+            )
+        hardware = distributed_preflight(
+            require_world_size=config.distributed.world_size,
+            require_t4=config.experiment.require_t4,
+            backend=config.distributed.backend,
+            require_torchrun=context.is_distributed,
+        )
+        initialize_distributed(context, backend=config.distributed.backend)
+        return context, hardware
+
+    if context.is_distributed:
+        raise SFTError(
+            "this configuration is single-GPU but the process was launched with "
+            "torchrun; use configs/gridrl/sft_dual_t4.yaml for DDP"
+        )
+    hardware = preflight(require_t4=config.experiment.require_t4)
+    initialize_distributed(context)
+    return context, hardware
 
 
 def run_sft(
