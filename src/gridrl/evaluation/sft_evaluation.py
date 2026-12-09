@@ -514,11 +514,8 @@ def run_evaluation(
     hardware = preflight(
         require_t4=config.experiment.require_t4,
         require_single_gpu=False,
+        gpu_index=gpu_index,
     )
-    if gpu_index < 0 or gpu_index >= hardware.count:
-        raise EvaluationError(
-            f"gpu_index {gpu_index} is outside the {hardware.count} visible GPU(s)"
-        )
     environment = collect_environment()
     directory.mkdir(parents=True, exist_ok=True)
     vram: dict[str, Any] = {}
