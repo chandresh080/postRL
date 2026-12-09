@@ -589,7 +589,7 @@ def _rank_zero_call(
     if context.is_main_process:
         try:
             result = operation()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - rank-zero failures must reach every rank.
             error = f"{type(exc).__name__}: {exc}"
 
     outcomes = (
