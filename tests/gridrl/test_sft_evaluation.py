@@ -104,11 +104,18 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["allocation_valid_rate"] == 0.25
     assert summary["feasible_claim_rate"] == 0.5
     assert summary["infeasible_claim_rate"] == 0.25
-    assert summary["false_feasible_claim_rate"] == 0.25
-    assert summary["false_infeasible_claim_rate"] == 0.25
+    assert summary["false_feasible_claim_rate"] == 1.0
+    assert summary["false_feasible_claim_denominator"] == 1
+    assert summary["false_infeasible_claim_rate"] == pytest.approx(1 / 3)
+    assert summary["false_infeasible_claim_denominator"] == 3
     assert summary["false_claim_rate"] == 0.5
-    assert summary["reason_match_rate"] == 0.0
-    assert summary["exact_match_rate"] == 0.25
+    assert summary["feasibility_accuracy"] == 0.25
+    assert summary["task_valid_response_rate"] == 0.25
+    assert summary["feasible_task_allocation_valid_rate"] == pytest.approx(1 / 3)
+    assert summary["infeasibility_reason_accuracy"] == 0.0
+    assert summary["optimality_success_rate"] == pytest.approx(1 / 3)
+    assert summary["conditional_optimality_success_rate"] == 1.0
+    assert "exact_match_rate" not in summary
     assert summary["optimality"]["count"] == 1
     assert summary["optimality"]["mean"] == 0.0
     assert summary["optimality"]["median"] == 0.0
@@ -133,14 +140,22 @@ def test_compare_summaries_reports_deltas(mixed_results) -> None:
     base = summarise_split(mixed_results, split="test", model_label="base", max_new_tokens=192)
     sft = dict(base)
     sft["model_label"] = "sft"
-    sft["exact_match_rate"] = 0.75
-    sft["false_claim_rate"] = 0.0
+    sft["feasibility_accuracy"] = 0.75
+    sft["false_feasible_claim_rate"] = 0.0
     sft["optimality"] = dict(base["optimality"], mean=0.01)
     comparison = compare_summaries(base, sft, split="test")
-    assert comparison["rates"]["exact_match_rate"]["delta"] == pytest.approx(0.5)
-    assert comparison["rates"]["false_claim_rate"]["delta"] == pytest.approx(-0.5)
+    assert comparison["rates"]["feasibility_accuracy"]["delta"] == pytest.approx(0.5)
+    assert comparison["rates"]["false_feasible_claim_rate"]["delta"] == pytest.approx(-1.0)
     assert comparison["optimality"]["mean"]["delta"] == pytest.approx(0.01)
     assert comparison["notes"]["gap_direction"] == "lower_is_better"
+
+
+def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
+    base = summarise_split(mixed_results, split="test", model_label="base", max_new_tokens=192)
+    sft = dict(base)
+    sft["task_ids"] = ["different"]
+    with pytest.raises(EvaluationError, match="same ordered task IDs"):
+        compare_summaries(base, sft, split="test")
 
 
 def test_run_comparison_writes_and_refuses_overwrite(
