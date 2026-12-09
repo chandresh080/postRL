@@ -148,11 +148,18 @@ def test_multiple_json_objects_are_rejected(task_factory) -> None:
     assert "invalid_json" in result.error_categories
 
 
-def test_fenced_json_is_accepted_as_clean(task_factory) -> None:
+def test_fenced_json_is_accepted_but_not_clean(task_factory) -> None:
     raw = "```json\n" + '{"feasible": false, "reason": "unknown", "allocation": null}' + "\n```"
     result = validate(task_factory(), raw)
     assert result.schema_ok is True
-    assert result.text_is_clean is True
+    assert result.text_is_clean is False
+
+
+def test_duplicate_json_keys_are_rejected(task_factory) -> None:
+    raw = '{"feasible": false, "feasible": true, "reason": null, "allocation": null}'
+    result = validate(task_factory(), raw)
+    assert result.schema_ok is False
+    assert "invalid_json" in result.error_categories
 
 
 def test_surrounding_prose_is_accepted_but_not_clean(task_factory, responses) -> None:
