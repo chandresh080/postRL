@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +13,8 @@ from typing import Any
 from ..environment.schema import EnergyTask, SolverResult
 
 TARGET_KEYS = ("allocation", "feasible", "reason")
+DATASET_SCHEMA_VERSION = 1
+PROMPT_VERSION = "dispatch-cost-v2"
 
 
 def _format_number(value: float) -> str:
@@ -61,7 +65,9 @@ def render_prompt(task: EnergyTask) -> str:
         f"Emissions limit: {emissions_limit}.\n"
         "Choose solar_mw, wind_mw, conventional_mw and battery_mw so that their sum "
         "equals demand, each is non-negative and within its capacity, and total "
-        "emissions do not exceed the limit.\n"
+        "emissions do not exceed the limit. Among feasible allocations, minimise "
+        "total operating cost (allocation multiplied by source cost). If no feasible "
+        "allocation exists, report infeasibility rather than an allocation.\n"
         'Return only a JSON object: {"feasible": true, "reason": null, "allocation": '
         '{"solar_mw": <number>, "wind_mw": <number>, "conventional_mw": <number>, '
         '"battery_mw": <number>}}.\n'
@@ -94,11 +100,13 @@ class DatasetRecord:
         expected = {"task", "reference", "prompt", "target"}
         if not isinstance(data, Mapping) or set(data) != expected:
             raise ValueError(f"dataset record keys mismatch: expected {sorted(expected)}")
+        if not isinstance(data["prompt"], str) or not isinstance(data["target"], str):
+            raise ValueError("dataset record prompt and target must be strings")
         return cls(
             task=EnergyTask.from_dict(data["task"]),
             reference=SolverResult.from_dict(data["reference"]),
-            prompt=str(data["prompt"]),
-            target=str(data["target"]),
+            prompt=data["prompt"],
+            target=data["target"],
         )
 
 
@@ -107,10 +115,16 @@ def write_jsonl(path: str | Path, records: Iterable[DatasetRecord]) -> int:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     count = 0
-    with target.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
-            count += 1
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
+                count += 1
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
     return count
 
 
@@ -133,6 +147,12 @@ def read_jsonl(path: str | Path) -> list[DatasetRecord]:
 def write_metadata(path: str | Path, metadata: Mapping[str, Any]) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8") as handle:
-        json.dump(metadata, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(metadata, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
