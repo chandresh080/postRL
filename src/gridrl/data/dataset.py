@@ -100,7 +100,7 @@ class DatasetRecord:
         if not isinstance(data, Mapping) or set(data) != expected:
             raise ValueError(f"dataset record keys mismatch: expected {sorted(expected)}")
         if not isinstance(data["prompt"], str) or not isinstance(data["target"], str):
-            raise ValueError("dataset record prompt and target must be strings")
+            raise TypeError("dataset record prompt and target must be strings")
         return cls(
             task=EnergyTask.from_dict(data["task"]),
             reference=SolverResult.from_dict(data["reference"]),
