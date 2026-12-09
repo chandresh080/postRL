@@ -150,6 +150,7 @@ class GeneratorConfig:
     splits: Mapping[str, SplitSpec]
     family_mix: Mapping[str, float]
     distributions: Mapping[str, DistributionSpec]
+    split_family_mix: Mapping[str, Mapping[str, float]] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.version, str) or not self.version:
@@ -176,6 +177,22 @@ class GeneratorConfig:
                     f"split {split_name!r} references unknown distribution {split.distribution!r}"
                 )
 
+        for split_name, mix in (self.split_family_mix or {}).items():
+            if split_name not in self.splits:
+                raise ConfigError(f"split_family_mix references unknown split {split_name!r}")
+            unknown = sorted(set(mix) - set(FAMILY_ORDER))
+            if unknown:
+                raise ConfigError(f"unknown family names for split {split_name!r}: {unknown}")
+            mix_total = sum(mix.values())
+            if abs(mix_total - 1.0) > 1e-6:
+                raise ConfigError(
+                    f"split_family_mix[{split_name!r}] must sum to 1.0, got {mix_total}"
+                )
+            if any(weight < 0.0 for weight in mix.values()):
+                raise ConfigError(
+                    f"split_family_mix[{split_name!r}] weights must be non-negative"
+                )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
@@ -183,11 +200,22 @@ class GeneratorConfig:
             "tolerance": self.tolerance,
             "splits": {name: split.to_dict() for name, split in self.splits.items()},
             "family_mix": dict(self.family_mix),
+            "split_family_mix": {
+                name: dict(mix) for name, mix in (self.split_family_mix or {}).items()
+            },
             "distributions": {
                 name: distribution.to_dict()
                 for name, distribution in self.distributions.items()
             },
         }
+
+
+    def family_mix_for_split(self, split_name: str) -> dict[str, float]:
+        """Return the explicit family mix for a split, or the global default."""
+        if split_name not in self.splits:
+            raise ConfigError(f"unknown split {split_name!r}")
+        selected = (self.split_family_mix or {}).get(split_name, self.family_mix)
+        return dict(selected)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> GeneratorConfig:
@@ -198,8 +226,9 @@ class GeneratorConfig:
             raise ConfigError("'generator' must be a mapping")
 
         expected = {"version", "seed", "tolerance", "splits", "family_mix", "distributions"}
+        optional = {"split_family_mix"}
         missing = sorted(expected - set(generator))
-        extra = sorted(set(generator) - expected)
+        extra = sorted(set(generator) - expected - optional)
         if missing or extra:
             raise ConfigError(f"generator keys mismatch: missing={missing}, extra={extra}")
 
@@ -223,6 +252,18 @@ class GeneratorConfig:
             for name, weight in raw_mix.items()
         }
 
+        raw_split_mix = generator.get("split_family_mix", {})
+        if not isinstance(raw_split_mix, Mapping):
+            raise ConfigError("split_family_mix must be a mapping")
+        split_family_mix: dict[str, dict[str, float]] = {}
+        for split_name, raw_mix_for_split in raw_split_mix.items():
+            if not isinstance(raw_mix_for_split, Mapping):
+                raise ConfigError(f"split_family_mix.{split_name} must be a mapping")
+            split_family_mix[str(split_name)] = {
+                str(name): _finite_number(weight, f"split_family_mix.{split_name}.{name}")
+                for name, weight in raw_mix_for_split.items()
+            }
+
         raw_distributions = generator["distributions"]
         if not isinstance(raw_distributions, Mapping) or not raw_distributions:
             raise ConfigError("distributions must be a non-empty mapping")
@@ -238,6 +279,7 @@ class GeneratorConfig:
             splits=splits,
             family_mix=family_mix,
             distributions=distributions,
+            split_family_mix=split_family_mix or None,
         )
 
     @classmethod
