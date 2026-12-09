@@ -80,6 +80,9 @@ def test_notebook_has_required_cells() -> None:
         "run_comparison",
         "sft_dual_t4.yaml",
         "RUN_FULL",
+        "assert_two_rank_run",
+        "FULL_RESUME_FROM_CHECKPOINT",
+        "OVERWRITE_EVALUATIONS",
     ):
         assert required in code_text
 
@@ -87,3 +90,11 @@ def test_notebook_has_required_cells() -> None:
     assert code_text.index('mode="smoke"') < code_text.index('mode="full"')
     assert "ThreadPoolExecutor" not in code_text
     assert all(cell["cell_type"] in {"markdown", "code"} for cell in notebook["cells"])
+
+    for index, cell in enumerate(notebook["cells"]):
+        if cell["cell_type"] != "code":
+            continue
+        source = "".join(cell["source"])
+        compile(source, f"{NOTEBOOK.name}:cell-{index}", "exec")
+        assert cell["execution_count"] is None
+        assert cell["outputs"] == []
