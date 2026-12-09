@@ -143,34 +143,93 @@ def write_rank_zero_json(
 def ensure_dataset(
     dataset_config_path: str | Path,
     dataset_dir: str | Path,
+    *,
+    regenerate: bool = False,
 ) -> dict[str, Any]:
     """Generate the configured dataset if it is absent, then audit it."""
     dataset_dir = Path(dataset_dir)
     config_path = Path(dataset_config_path)
     if not config_path.exists():
         raise SFTError(f"dataset config does not exist: {config_path}")
+    from ..data.dataset import (
+        DATASET_SCHEMA_VERSION,
+        PROMPT_VERSION,
+        build_target,
+        read_jsonl,
+        render_prompt,
+    )
+
     generator_config = GeneratorConfig.from_yaml(config_path)
     expected = {
         name: dataset_dir / f"{name}.jsonl" for name in generator_config.splits
     }
-    missing = [str(path) for path in expected.values() if not path.exists()]
-    if missing:
+    metadata_path = dataset_dir / "dataset_meta.json"
+    existing = [path.exists() for path in [*expected.values(), metadata_path]]
+    generated = False
+    if regenerate:
         bundle = generate_dataset(generator_config)
         bundle.write(dataset_dir)
-        records = list(bundle.records)
         generated = True
-    else:
-        from ..data.dataset import read_jsonl
+    elif not any(existing):
+        bundle = generate_dataset(generator_config)
+        bundle.write(dataset_dir)
+        generated = True
+    elif not all(existing):
+        raise SFTError(
+            "dataset is incomplete; refusing to silently reuse or overwrite it. "
+            "Pass regenerate_dataset=True to rebuild the full dataset."
+        )
 
-        records = [record for path in expected.values() for record in read_jsonl(path)]
-        generated = False
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    manifest = metadata.get("manifest")
+    if not isinstance(manifest, dict):
+        raise SFTError("dataset manifest is missing; regenerate the dataset explicitly")
+    config_payload = json.dumps(
+        generator_config.to_dict(), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    config_hash = hashlib.sha256(config_payload).hexdigest()
+    if manifest.get("schema_version") != DATASET_SCHEMA_VERSION:
+        raise SFTError("dataset schema version is stale; regenerate the dataset")
+    if manifest.get("prompt_version") != PROMPT_VERSION:
+        raise SFTError("dataset prompt version is stale; regenerate the dataset")
+    if manifest.get("config_sha256") != config_hash:
+        raise SFTError("dataset generator config has changed; regenerate the dataset")
+
+    split_manifest = manifest.get("split_files")
+    if not isinstance(split_manifest, dict) or set(split_manifest) != set(expected):
+        raise SFTError("dataset manifest split list does not match the configured splits")
+
+    records = []
+    for split_name, path in expected.items():
+        entry = split_manifest[split_name]
+        if not isinstance(entry, dict) or entry.get("path") != path.name:
+            raise SFTError(f"invalid dataset manifest entry for split {split_name!r}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != entry.get("sha256"):
+            raise SFTError(f"dataset split {split_name!r} hash does not match its manifest")
+        split_records = read_jsonl(path)
+        if len(split_records) != generator_config.splits[split_name].size:
+            raise SFTError(f"dataset split {split_name!r} has an unexpected record count")
+        if len(split_records) != entry.get("count"):
+            raise SFTError(f"dataset split {split_name!r} count does not match its manifest")
+        for record in split_records:
+            if record.task.split != split_name:
+                raise SFTError(
+                    f"{record.task.task_id}: expected split {split_name!r}, "
+                    f"got {record.task.split!r}"
+                )
+            if record.prompt != render_prompt(record.task):
+                raise SFTError(f"{record.task.task_id}: prompt is stale or non-canonical")
+            if record.target != build_target(record.task, record.reference):
+                raise SFTError(f"{record.task.task_id}: target does not match its reference")
+        records.extend(split_records)
 
     audit = check_leakage(records)
     if not audit.is_clean:
         raise SFTError(
             "dataset leakage audit failed: " + json.dumps(audit.to_dict(), sort_keys=True)
         )
-    return {"generated": generated, "audit": audit.to_dict()}
+    return {"generated": generated, "manifest": manifest, "audit": audit.to_dict()}
 
 
 def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path) -> Any:
@@ -519,6 +578,7 @@ def run_sft(
     output_dir: str | Path | None = None,
     resume_from_checkpoint: str | bool | None = None,
     overwrite: bool = False,
+    regenerate_dataset: bool = False,
 ) -> dict[str, Any]:
     """Run the full Phase 3 SFT pipeline and write auditable artefacts.
 
@@ -579,7 +639,9 @@ def run_sft(
     distributed_barrier()
 
     if context.is_main_process:
-        dataset_report = ensure_dataset(dataset_config_path, dataset_path)
+        dataset_report = ensure_dataset(
+            dataset_config_path, dataset_path, regenerate=regenerate_dataset
+        )
         _write_json(
             output / "dataset_audit.json", dataset_report, overwrite=allow_rewrite
         )
