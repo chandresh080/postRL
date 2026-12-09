@@ -8,6 +8,7 @@ Phase 2 tasks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import statistics
@@ -38,18 +39,17 @@ from .metrics import (
     summarise_optimality,
 )
 
-EXACT_MATCH_CLASSES = frozenset(
-    {"correct_feasible_allocation", "correct_infeasibility"}
-)
 COMPARISON_KEYS = (
     "json_parse_rate",
     "schema_valid_rate",
-    "allocation_valid_rate",
-    "feasible_claim_rate",
-    "infeasible_claim_rate",
-    "false_claim_rate",
-    "reason_match_rate",
-    "exact_match_rate",
+    "feasibility_accuracy",
+    "task_valid_response_rate",
+    "feasible_task_allocation_valid_rate",
+    "false_feasible_claim_rate",
+    "false_infeasible_claim_rate",
+    "infeasibility_reason_accuracy",
+    "optimality_success_rate",
+    "conditional_optimality_success_rate",
 )
 
 
@@ -203,7 +203,10 @@ def generate_response(
         )
     generated = output[0, input_ids.shape[1] :].detach().cpu().tolist()
     text = tokenizer.decode(generated, skip_special_tokens=True)
-    hit_limit = len(generated) >= max_new_tokens
+    eos_token_id = getattr(tokenizer, "eos_token_id", None)
+    hit_limit = len(generated) >= max_new_tokens and (
+        eos_token_id is None or not generated or generated[-1] != eos_token_id
+    )
     return text, len(generated), hit_limit
 
 
@@ -220,6 +223,11 @@ def evaluate_split(
     """Evaluate one split with greedy decoding and Phase 2 validation."""
     if spec.do_sample or spec.num_beams != 1:
         raise EvaluationError("Phase 3 evaluation must be greedy (do_sample=False, num_beams=1)")
+    if spec.batch_size != 1:
+        raise EvaluationError(
+            "Phase 3 evaluation currently supports batch_size=1 only; refusing to "
+            "silently ignore the configured batch size"
+        )
     limit = spec.max_examples_per_split if max_examples is None else max_examples
     selected = records if limit is None else records[:limit]
     results: list[ExampleEvaluation] = []
@@ -291,15 +299,35 @@ def summarise_split(
         for item in results
         if item.predicted_feasible is False and item.task_feasible
     )
-    reason_matches = sum(1 for item in results if item.reason_matches is True)
-    exact = sum(1 for item in results if item.correctness in EXACT_MATCH_CLASSES)
     feasible_tasks = [item for item in results if item.task_feasible]
     infeasible_tasks = [item for item in results if not item.task_feasible]
     feasible_allocation_valid = sum(
-        1 for item in feasible_tasks if item.allocation_valid
+        1
+        for item in feasible_tasks
+        if item.predicted_feasible is True and item.allocation_valid
     )
+    feasibility_correct = sum(
+        1 for item in results if item.predicted_feasible is item.task_feasible
+    )
+    task_valid_responses = sum(
+        1
+        for item in results
+        if (
+            item.task_feasible
+            and item.predicted_feasible is True
+            and item.allocation_valid
+        )
+        or (
+            not item.task_feasible
+            and item.predicted_feasible is False
+            and item.reason_matches is True
+        )
+    )
+    reason_matches = sum(1 for item in infeasible_tasks if item.reason_matches is True)
 
     optimality = summarise_optimality(item.optimality_record() for item in results)
+    optimality_successes = optimality.within_tolerance
+    optimality_eligible = optimality.eligible_count
     latencies = [item.latency_seconds for item in results]
     output_tokens = [float(item.output_tokens) for item in results]
     prompt_tokens = [float(item.prompt_tokens) for item in results]
@@ -317,23 +345,50 @@ def summarise_split(
         "schema_valid_rate": schema_ok / total,
         "allocation_valid_count": allocation_valid,
         "allocation_valid_rate": allocation_valid / total,
+        "feasible_task_allocation_valid_count": feasible_allocation_valid,
+        "feasible_task_allocation_valid_denominator": len(feasible_tasks),
         "feasible_task_allocation_valid_rate": (
             feasible_allocation_valid / len(feasible_tasks) if feasible_tasks else None
         ),
+        "feasibility_correct_count": feasibility_correct,
+        "feasibility_accuracy": feasibility_correct / total,
+        "task_valid_response_count": task_valid_responses,
+        "task_valid_response_rate": task_valid_responses / total,
         "feasible_claim_count": feasible_claims,
         "feasible_claim_rate": feasible_claims / total,
         "infeasible_claim_count": infeasible_claims,
         "infeasible_claim_rate": infeasible_claims / total,
         "false_feasible_claim_count": false_feasible,
-        "false_feasible_claim_rate": false_feasible / total,
+        "false_feasible_claim_denominator": len(infeasible_tasks),
+        "false_feasible_claim_rate": (
+            false_feasible / len(infeasible_tasks) if infeasible_tasks else None
+        ),
         "false_infeasible_claim_count": false_infeasible,
-        "false_infeasible_claim_rate": false_infeasible / total,
+        "false_infeasible_claim_denominator": len(feasible_tasks),
+        "false_infeasible_claim_rate": (
+            false_infeasible / len(feasible_tasks) if feasible_tasks else None
+        ),
         "false_claim_count": false_feasible + false_infeasible,
         "false_claim_rate": (false_feasible + false_infeasible) / total,
-        "reason_match_count": reason_matches,
-        "reason_match_rate": reason_matches / total,
-        "exact_match_count": exact,
-        "exact_match_rate": exact / total,
+        "infeasibility_reason_match_count": reason_matches,
+        "infeasibility_reason_denominator": len(infeasible_tasks),
+        "infeasibility_reason_accuracy": (
+            reason_matches / len(infeasible_tasks) if infeasible_tasks else None
+        ),
+        "optimality_success_count": optimality_successes,
+        "optimality_success_denominator": len(feasible_tasks),
+        "optimality_success_rate": (
+            optimality_successes / len(feasible_tasks) if feasible_tasks else None
+        ),
+        "conditional_optimality_success_count": optimality_successes,
+        "conditional_optimality_success_denominator": optimality_eligible,
+        "conditional_optimality_success_rate": (
+            optimality_successes / optimality_eligible if optimality_eligible else None
+        ),
+        "task_ids": [item.task_id for item in results],
+        "task_set_sha256": hashlib.sha256(
+            "\\n".join(item.task_id for item in results).encode("utf-8")
+        ).hexdigest(),
         "correctness_counts": dict(sorted(correctness_counts.items())),
         "optimality": optimality.to_dict(),
         "latency_seconds": _distribution(latencies),
@@ -358,8 +413,13 @@ def compare_summaries(
     base: dict[str, Any], sft: dict[str, Any], *, split: str
 ) -> dict[str, Any]:
     """Compare base and SFT summaries on the same split."""
+    if base.get("task_ids") != sft.get("task_ids"):
+        raise EvaluationError(
+            f"base and SFT evaluations do not contain the same ordered task IDs for {split!r}"
+        )
     comparison: dict[str, Any] = {
         "split": split,
+        "task_set_sha256": base.get("task_set_sha256"),
         "base_model_label": base["model_label"],
         "sft_model_label": sft["model_label"],
         "counts": {"base": base["count"], "sft": sft["count"]},
