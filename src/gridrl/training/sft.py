@@ -841,6 +841,245 @@ def _prepare_distributed_context(
     return context, hardware
 
 
+
+def _training_acceptance_report(
+    config: SFTExperimentConfig,
+    context: DistributedContext,
+    distributed_report: Mapping[str, Any],
+    model_bundle: Mapping[str, Any],
+    lora_report: Mapping[str, Any],
+    training_losses: list[float],
+    gradient_audit: Mapping[str, Any],
+    parameter_delta: Mapping[str, Any],
+    adapter_files: Mapping[str, Any],
+    reload_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Evaluate hard gates before a training run can be marked complete."""
+    checks: dict[str, dict[str, Any]] = {}
+    failures: list[str] = []
+
+    def record(name: str, passed: bool, detail: str) -> None:
+        checks[name] = {"passed": bool(passed), "detail": detail}
+        if not passed:
+            failures.append(name)
+
+    rank_reports = list(distributed_report.get("rank_reports", []))
+    expected_world_size = context.world_size
+    record(
+        "rank_count",
+        len(rank_reports) == expected_world_size,
+        f"expected {expected_world_size}, observed {len(rank_reports)}",
+    )
+    record(
+        "effective_global_batch",
+        distributed_report.get("effective_global_batch_size")
+        == config.distributed.effective_batch_size,
+        (
+            f"expected {config.distributed.effective_batch_size}, observed "
+            f"{distributed_report.get('effective_global_batch_size')}"
+        ),
+    )
+
+    initial_checksums = distributed_report.get("initial_parameter_checksums", [])
+    record(
+        "initial_parameter_replication",
+        len(initial_checksums) == expected_world_size
+        and checksums_match(initial_checksums),
+        f"matching initial parameter replicas: {checksums_match(initial_checksums)}",
+    )
+    final_checksums = distributed_report.get("final_parameter_checksums", [])
+    record(
+        "final_parameter_replication",
+        bool(distributed_report.get("final_parameter_checksums_complete"))
+        and bool(distributed_report.get("final_parameter_checksums_match"))
+        and len(final_checksums) == expected_world_size
+        and checksums_match(final_checksums),
+        f"matching final parameter replicas: {checksums_match(final_checksums)}",
+    )
+
+    record(
+        "distinct_rank_batches",
+        not context.is_distributed
+        or bool(distributed_report.get("rank_first_batches_distinct")),
+        f"distinct first batches: {distributed_report.get('rank_first_batches_distinct')}",
+    )
+
+    required_steps = (
+        config.training.max_steps
+        if config.training.max_steps > 0
+        else 1
+    )
+    for rank_index, report in enumerate(rank_reports):
+        rank = report.get("rank")
+        record(
+            f"rank_{rank_index}_identity",
+            rank == rank_index
+            and report.get("local_rank") == rank_index
+            and report.get("world_size") == expected_world_size,
+            (
+                f"rank={rank}, local_rank={report.get('local_rank')}, "
+                f"world_size={report.get('world_size')}"
+            ),
+        )
+        expected_device = f"cuda:{rank_index}"
+        record(
+            f"rank_{rank_index}_device",
+            report.get("device") == expected_device,
+            f"expected full replica on {expected_device}, observed {report.get('device')}",
+        )
+        gpu_name = str(report.get("gpu_name", ""))
+        record(
+            f"rank_{rank_index}_gpu",
+            not config.experiment.require_t4 or "t4" in gpu_name.lower(),
+            f"GPU: {gpu_name or 'missing'}",
+        )
+        record(
+            f"rank_{rank_index}_trainable_parameters",
+            int(report.get("trainable_parameter_count") or 0) > 0,
+            f"trainable parameter count: {report.get('trainable_parameter_count')}",
+        )
+        record(
+            f"rank_{rank_index}_optimizer_steps",
+            int(report.get("optimizer_steps") or 0) >= required_steps,
+            (
+                f"required at least {required_steps} optimizer updates, observed "
+                f"{report.get('optimizer_steps')}"
+            ),
+        )
+        record(
+            f"rank_{rank_index}_first_batch",
+            isinstance(report.get("first_batch"), Mapping)
+            and bool(report["first_batch"].get("sha256")),
+            "first training batch fingerprint is present",
+        )
+
+        gradient_events = list(report.get("gradient_sync", []))
+        gradient_events_valid = bool(gradient_events)
+        gradient_details: list[str] = []
+        for event in gradient_events:
+            gradient = event.get("gradient", {})
+            valid = (
+                bool(event.get("synchronised"))
+                and int(gradient.get("expected_tensor_count") or 0) > 0
+                and int(gradient.get("missing_tensor_count") or 0) == 0
+                and int(gradient.get("non_finite_tensor_count") or 0) == 0
+                and int(gradient.get("tensor_count") or 0)
+                == int(gradient.get("expected_tensor_count") or -1)
+                and int(gradient.get("nonzero_tensor_count") or 0) > 0
+            )
+            gradient_events_valid = gradient_events_valid and valid
+            gradient_details.append(
+                f"step={event.get('optimizer_step')}: "
+                f"sync={event.get('synchronised')}, "
+                f"expected={gradient.get('expected_tensor_count')}, "
+                f"observed={gradient.get('tensor_count')}, "
+                f"missing={gradient.get('missing_tensor_count')}, "
+                f"nonfinite={gradient.get('non_finite_tensor_count')}"
+            )
+        record(
+            f"rank_{rank_index}_synchronised_gradients",
+            gradient_events_valid,
+            "; ".join(gradient_details) or "no post-accumulation gradient snapshots",
+        )
+
+        parameter_events = list(report.get("parameter_checksums", []))
+        parameter_events_valid = bool(parameter_events) and all(
+            bool(event.get("synchronised"))
+            and isinstance(event.get("parameters"), Mapping)
+            and bool(event["parameters"].get("sha256"))
+            for event in parameter_events
+        )
+        record(
+            f"rank_{rank_index}_parameter_updates",
+            parameter_events_valid,
+            f"parameter checksum events: {len(parameter_events)}",
+        )
+
+        vram_valid = (
+            int(report.get("peak_allocated_bytes") or 0) > 0
+            and int(report.get("peak_reserved_bytes") or 0) > 0
+        )
+        record(
+            f"rank_{rank_index}_vram_metadata",
+            vram_valid,
+            (
+                f"peak allocated={report.get('peak_allocated_bytes')}, "
+                f"reserved={report.get('peak_reserved_bytes')}"
+            ),
+        )
+
+    local_rank = context.local_rank
+    expected_device_map = f"cuda:{local_rank}"
+    record(
+        "full_model_replica_placement",
+        model_bundle.get("device_map") == expected_device_map
+        and model_bundle.get("loaded_device") == expected_device_map,
+        (
+            f"expected device_map/loaded_device={expected_device_map}, observed "
+            f"{model_bundle.get('device_map')}/{model_bundle.get('loaded_device')}"
+        ),
+    )
+    record(
+        "lora_trainable_parameters",
+        int(lora_report.get("trainable_parameters") or 0) > 0
+        and int(lora_report.get("trainable_tensor_count") or 0) > 0,
+        (
+            f"trainable parameters={lora_report.get('trainable_parameters')}, "
+            f"tensors={lora_report.get('trainable_tensor_count')}"
+        ),
+    )
+    record(
+        "gradient_hook_audit",
+        bool(gradient_audit.get("all_finite"))
+        and int(gradient_audit.get("nonzero_hook_calls") or 0) > 0,
+        (
+            f"finite={gradient_audit.get('all_finite')}, "
+            f"nonzero hook calls={gradient_audit.get('nonzero_hook_calls')}"
+        ),
+    )
+    record(
+        "training_loss_history",
+        bool(training_losses) and all(math.isfinite(float(value)) for value in training_losses),
+        f"finite training loss entries: {len(training_losses)}",
+    )
+    record(
+        "parameter_delta",
+        float(parameter_delta.get("l2_norm") or 0.0) > 0.0
+        and int(parameter_delta.get("changed_parameters") or 0) > 0,
+        (
+            f"L2 delta={parameter_delta.get('l2_norm')}, "
+            f"changed parameters={parameter_delta.get('changed_parameters')}"
+        ),
+    )
+    record(
+        "adapter_artifacts",
+        bool(adapter_files.get("config"))
+        and bool(adapter_files.get("weights"))
+        and int(adapter_files.get("weight_bytes") or 0) > 0,
+        (
+            f"config={bool(adapter_files.get('config'))}, "
+            f"weight files={len(adapter_files.get('weights', []))}, "
+            f"weight bytes={adapter_files.get('weight_bytes')}"
+        ),
+    )
+    record(
+        "adapter_reload",
+        bool(reload_report.get("matches_in_memory_adapter"))
+        and bool(reload_report.get("deterministic_reload")),
+        (
+            f"matches in-memory={reload_report.get('matches_in_memory_adapter')}, "
+            f"deterministic={reload_report.get('deterministic_reload')}"
+        ),
+    )
+
+    return {
+        "passed": not failures,
+        "checks": checks,
+        "failures": failures,
+    }
+
+
+
 def run_sft(
     config_path: str | Path,
     *,
@@ -1054,6 +1293,12 @@ def run_sft(
             adapter_files = {}
             reload_report = {}
         distributed_barrier()
+        artifact_reports = gather_checksums(
+            {"adapter_files": adapter_files, "reload_report": reload_report}
+        )
+        main_artifacts = artifact_reports[0]
+        adapter_files = main_artifacts["adapter_files"]
+        reload_report = main_artifacts["reload_report"]
 
         rank_reports = gather_checksums(distributed_audit.to_dict())
         final_parameter_checksums = [
@@ -1090,8 +1335,43 @@ def run_sft(
             "rank_reports": rank_reports,
         }
 
+        acceptance = _training_acceptance_report(
+            config,
+            context,
+            distributed_report,
+            bundle.to_dict(),
+            lora_report.to_dict(),
+            trainer.training_loss_history,
+            gradient_audit.to_dict(),
+            delta,
+            adapter_files,
+            reload_report,
+        )
+        if not acceptance["passed"]:
+            failure_payload = {
+                "status": "failed",
+                "acceptance": acceptance,
+                "distributed": distributed_report,
+                "training": {
+                    "gradient_audit": gradient_audit.to_dict(),
+                    "parameter_delta": delta,
+                },
+            }
+            if context.is_main_process:
+                _write_json(
+                    output / "run_failed.json",
+                    failure_payload,
+                    overwrite=allow_rewrite,
+                )
+            distributed_barrier()
+            raise SFTError(
+                "training acceptance gates failed: "
+                + ", ".join(acceptance["failures"])
+            )
+
         result: dict[str, Any] = {
             "status": "complete",
+            "acceptance": acceptance,
             "mode": config.experiment.mode,
             "model": bundle.to_dict(),
             "hardware": hardware.to_dict(),
