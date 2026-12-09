@@ -26,9 +26,11 @@ from gridrl.training.modeling import (
     device_map_for_context,
     distributed_preflight,
     initialize_distributed,
+    preflight,
 )
 from gridrl.training.sft import (
     _trainer_classes,
+    _training_acceptance_report,
     batch_fingerprint,
     build_training_arguments,
     resolve_project_root,
@@ -207,6 +209,35 @@ def test_distributed_preflight_requires_torchrun_world_size(
     _install_torch(monkeypatch, _fake_torch())
     with pytest.raises(HardwareError, match="WORLD_SIZE=2"):
         distributed_preflight(environ={}, require_torchrun=True)
+
+
+def test_preflight_checks_the_selected_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _fake_torch(names=("NVIDIA A100", "Tesla T4"))
+    _install_torch(monkeypatch, fake)
+
+    selected = preflight(
+        require_t4=True,
+        require_single_gpu=False,
+        gpu_index=1,
+    )
+    assert selected.name == "Tesla T4"
+    assert selected.is_t4 is True
+    assert selected.count == 2
+
+    with pytest.raises(HardwareError, match="cuda:0"):
+        preflight(
+            require_t4=True,
+            require_single_gpu=False,
+            gpu_index=0,
+        )
+
+
+def test_preflight_rejects_out_of_range_gpu_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_torch(monkeypatch, _fake_torch())
+    with pytest.raises(HardwareError, match="outside the 2 visible GPU"):
+        preflight(require_single_gpu=False, gpu_index=2)
 
 
 # --- Process-group assignment ---
@@ -431,6 +462,125 @@ def test_batch_fingerprint_distinguishes_rank_batches() -> None:
     assert first["sha256"] != second["sha256"]
     assert first["shape"] == [1, 3]
     assert batch_fingerprint({}) is None
+
+
+def _valid_acceptance_inputs():
+    config = load_sft_config(DUAL_CONFIG, mode="smoke")
+    checksum = {"sha256": "replica-checksum"}
+    rank_reports = []
+    for rank in range(2):
+        gradient = {
+            "expected_tensor_count": 2,
+            "tensor_count": 2,
+            "missing_tensor_count": 0,
+            "non_finite_tensor_count": 0,
+            "nonzero_tensor_count": 2,
+            "l2_norm": 0.25,
+        }
+        rank_reports.append(
+            {
+                "rank": rank,
+                "local_rank": rank,
+                "world_size": 2,
+                "device": f"cuda:{rank}",
+                "gpu_name": "Tesla T4",
+                "parameter_count": 1000,
+                "trainable_parameter_count": 10,
+                "optimizer_steps": 2,
+                "first_batch": {"sha256": f"batch-{rank}"},
+                "gradient_sync": [
+                    {
+                        "synchronised": True,
+                        "gradient": gradient,
+                        "rank_checksums": [gradient, gradient],
+                    },
+                    {
+                        "synchronised": True,
+                        "gradient": gradient,
+                        "rank_checksums": [gradient, gradient],
+                    },
+                ],
+                "parameter_checksums": [
+                    {
+                        "synchronised": True,
+                        "parameters": checksum,
+                    }
+                ],
+                "final_parameter_checksum": checksum,
+                "peak_allocated_bytes": 1024,
+                "peak_reserved_bytes": 2048,
+            }
+        )
+    distributed = {
+        "rank_reports": rank_reports,
+        "effective_global_batch_size": config.distributed.effective_batch_size,
+        "world_size": 2,
+        "initial_parameter_checksums": [checksum, checksum],
+        "final_parameter_checksums": [checksum, checksum],
+        "final_parameter_checksums_complete": True,
+        "final_parameter_checksums_match": True,
+        "rank_first_batches_distinct": True,
+    }
+    context = DistributedContext(
+        local_rank=0,
+        global_rank=0,
+        world_size=2,
+        local_world_size=2,
+    )
+    return config, context, distributed
+
+
+def test_training_acceptance_requires_every_ddp_gate() -> None:
+    config, context, distributed = _valid_acceptance_inputs()
+    result = _training_acceptance_report(
+        config,
+        context,
+        distributed,
+        {"device_map": "cuda:0", "loaded_device": "cuda:0"},
+        {"trainable_parameters": 10, "trainable_tensor_count": 2},
+        [1.5, 1.2],
+        {"all_finite": True, "nonzero_hook_calls": 4},
+        {"l2_norm": 0.1, "changed_parameters": 2},
+        {
+            "config": "adapter_config.json",
+            "weights": ["adapter_model.safetensors"],
+            "weight_bytes": 1024,
+        },
+        {
+            "matches_in_memory_adapter": True,
+            "deterministic_reload": True,
+        },
+    )
+    assert result["passed"] is True
+    assert result["failures"] == []
+
+
+def test_training_acceptance_rejects_missing_gradients() -> None:
+    config, context, distributed = _valid_acceptance_inputs()
+    distributed["rank_reports"][1]["gradient_sync"][0]["gradient"][
+        "missing_tensor_count"
+    ] = 1
+    result = _training_acceptance_report(
+        config,
+        context,
+        distributed,
+        {"device_map": "cuda:0", "loaded_device": "cuda:0"},
+        {"trainable_parameters": 10, "trainable_tensor_count": 2},
+        [1.5, 1.2],
+        {"all_finite": True, "nonzero_hook_calls": 4},
+        {"l2_norm": 0.1, "changed_parameters": 2},
+        {
+            "config": "adapter_config.json",
+            "weights": ["adapter_model.safetensors"],
+            "weight_bytes": 1024,
+        },
+        {
+            "matches_in_memory_adapter": True,
+            "deterministic_reload": True,
+        },
+    )
+    assert result["passed"] is False
+    assert "rank_1_synchronised_gradients" in result["failures"]
 
 
 # --- Torchrun command construction ---
