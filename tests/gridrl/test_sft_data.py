@@ -162,8 +162,32 @@ def test_load_split_records_validates_split(bundle, tmp_path: Path) -> None:
     records = load_split_records(tmp_path, "train")
     assert len(records) == 32
     write_jsonl(tmp_path / "test.jsonl", [records[0]])
-    with pytest.raises(SFTDataError, match="expected split 'test'"):
+    with pytest.raises(SFTDataError, match="hash does not match its manifest"):
         load_split_records(tmp_path, "test")
+
+
+def test_ensure_dataset_writes_and_checks_manifest(tmp_path: Path) -> None:
+    from gridrl.training.sft import SFTError, ensure_dataset
+
+    config_path = Path("configs/gridrl/sft_smoke.yaml")
+    dataset_dir = tmp_path / "dataset"
+    first = ensure_dataset(config_path, dataset_dir)
+    assert first["generated"] is True
+    assert first["manifest"]["prompt_version"] == "dispatch-cost-v2"
+
+    second = ensure_dataset(config_path, dataset_dir)
+    assert second["generated"] is False
+    assert second["manifest"] == first["manifest"]
+
+    split_path = dataset_dir / "train.jsonl"
+    split_path.write_text(
+        split_path.read_text(encoding="utf-8") + "\\n", encoding="utf-8"
+    )
+    with pytest.raises(SFTError, match="hash does not match"):
+        ensure_dataset(config_path, dataset_dir)
+
+    rebuilt = ensure_dataset(config_path, dataset_dir, regenerate=True)
+    assert rebuilt["generated"] is True
 
 
 def test_load_split_records_missing_file(tmp_path: Path) -> None:
