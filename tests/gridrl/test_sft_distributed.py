@@ -33,6 +33,7 @@ from gridrl.training.sft import (
     resolve_project_root,
     resolve_training_paths,
     write_rank_zero_json,
+    _trainer_classes,
 )
 
 DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4.yaml")
@@ -377,6 +378,51 @@ class FakeIdTensor:
     def tolist(self) -> list[list[int]]:
         return self._values
 
+
+
+def test_loss_recording_separates_training_and_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeLoss:
+        def __init__(self, value: float) -> None:
+            self.value = value
+
+        def detach(self) -> FakeLoss:
+            return self
+
+        def float(self) -> FakeLoss:
+            return self
+
+        def item(self) -> float:
+            return self.value
+
+    class FakeTrainer:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+            del model, kwargs
+            loss = FakeLoss(inputs["loss"])
+            return (loss, {}) if return_outputs else loss
+
+    class FakeCallback:
+        pass
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.Trainer = FakeTrainer
+    fake_transformers.TrainerCallback = FakeCallback
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    LossRecordingTrainer, _ = _trainer_classes()
+    trainer = LossRecordingTrainer()
+    training_model = types.SimpleNamespace(training=True)
+    evaluation_model = types.SimpleNamespace(training=False)
+
+    trainer.compute_loss(training_model, {"loss": 1.25})
+    trainer.compute_loss(evaluation_model, {"loss": 0.75})
+
+    assert trainer.training_loss_history == [1.25]
+    assert trainer.evaluation_loss_history == [0.75]
 
 def test_batch_fingerprint_distinguishes_rank_batches() -> None:
     first = batch_fingerprint({"input_ids": FakeIdTensor([[1, 2, 3]])})
