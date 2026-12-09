@@ -166,11 +166,7 @@ def ensure_dataset(
     metadata_path = dataset_dir / "dataset_meta.json"
     existing = [path.exists() for path in [*expected.values(), metadata_path]]
     generated = False
-    if regenerate:
-        bundle = generate_dataset(generator_config)
-        bundle.write(dataset_dir)
-        generated = True
-    elif not any(existing):
+    if regenerate or not any(existing):
         bundle = generate_dataset(generator_config)
         bundle.write(dataset_dir)
         generated = True
