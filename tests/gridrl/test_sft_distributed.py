@@ -116,7 +116,7 @@ def _install_fake_accelerate(
     module = types.ModuleType("accelerate")
 
     class FakePartialState:
-        def __init__(self, backend: str) -> None:
+        def __init__(self, backend: str, **kwargs: object) -> None:
             fake_torch._calls["partial_state"].append(backend)
             if not fake_torch._partial_state_initialized:
                 local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -300,6 +300,7 @@ def test_initialize_distributed_assigns_device_and_reuses_accelerate_state(
     assert len(fake._calls["init_process_group"]) == 1
     assert fake._calls["init_process_group"][0]["backend"] == "nccl"
     assert fake._calls["init_process_group"][0]["rank"] == 1
+    assert fake._calls["init_process_group"][0]["timeout"].total_seconds() == 1800
 
 
 def test_initialize_distributed_rejects_world_size_mismatch(
@@ -317,6 +318,20 @@ def test_initialize_distributed_rejects_world_size_mismatch(
         initialize_distributed(
             DistributedContext(local_rank=1, global_rank=1, world_size=2)
         )
+
+
+def test_default_and_configs_pin_the_same_model_revision() -> None:
+    expected = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    from gridrl.training.config import ModelSpec, load_sft_config
+
+    assert ModelSpec().revision == expected
+    assert load_sft_config(DUAL_CONFIG, mode="smoke").model.revision == expected
+    single = load_sft_config(
+        Path("configs/gridrl/sft_experiment.yaml"),
+        mode="smoke",
+    )
+    assert single.model.revision == expected
+
 
 
 # --- Paths, artefacts and configuration ---
