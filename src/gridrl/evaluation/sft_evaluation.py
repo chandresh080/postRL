@@ -429,10 +429,18 @@ def compare_summaries(
         "output_tokens": {"base": base["output_tokens"], "sft": sft["output_tokens"]},
     }
     for key in COMPARISON_KEYS:
+        base_value = base[key]
+        sft_value = sft[key]
+        delta = (
+            sft_value - base_value
+            if isinstance(base_value, (int, float))
+            and isinstance(sft_value, (int, float))
+            else None
+        )
         comparison["rates"][key] = {
-            "base": base[key],
-            "sft": sft[key],
-            "delta": sft[key] - base[key],
+            "base": base_value,
+            "sft": sft_value,
+            "delta": delta,
         }
     for key in ("mean", "median", "within_tolerance_fraction", "eligible_count"):
         base_value = base["optimality"].get(key)
