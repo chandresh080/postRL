@@ -135,8 +135,9 @@ def preflight(
     require_t4: bool = True,
     require_single_gpu: bool = True,
     minimum_vram_gb: float = 14.0,
+    gpu_index: int = 0,
 ) -> GPUInfo:
-    """Verify CUDA, a single GPU and (optionally) a Tesla T4."""
+    """Verify CUDA and the selected GPU's hardware properties."""
     torch = _require_torch()
     if not torch.cuda.is_available():
         raise HardwareError(
@@ -145,10 +146,15 @@ def preflight(
     count = torch.cuda.device_count()
     if require_single_gpu and count != 1:
         raise HardwareError(f"expected exactly one GPU, found {count}")
-    properties = torch.cuda.get_device_properties(0)
+    if gpu_index < 0 or gpu_index >= count:
+        raise HardwareError(
+            f"gpu_index {gpu_index} is outside the {count} visible GPU(s)"
+        )
+
+    properties = torch.cuda.get_device_properties(gpu_index)
     name = properties.name
     is_t4 = "t4" in name.lower()
-    free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+    free_bytes, total_bytes = torch.cuda.mem_get_info(gpu_index)
     info = GPUInfo(
         name=name,
         count=count,
@@ -162,12 +168,12 @@ def preflight(
     )
     if require_t4 and not is_t4:
         raise HardwareError(
-            f"expected a single NVIDIA Tesla T4, found {name!r}; "
+            f"expected a Tesla T4 at cuda:{gpu_index}, found {name!r}; "
             "do not describe this run as T4 validation"
         )
     if info.total_memory_gb < minimum_vram_gb:
         raise HardwareError(
-            f"GPU has {info.total_memory_gb:.1f} GiB, below the "
+            f"GPU {gpu_index} has {info.total_memory_gb:.1f} GiB, below the "
             f"{minimum_vram_gb:.1f} GiB T4 target"
         )
     return info
