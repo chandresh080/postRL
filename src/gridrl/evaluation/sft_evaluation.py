@@ -15,7 +15,7 @@ import statistics
 import time
 from collections import Counter
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -279,6 +279,7 @@ def summarise_split(
     split: str,
     model_label: str,
     max_new_tokens: int,
+    dataset_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate the requested rates, optimality gaps and cost metrics."""
     total = len(results)
@@ -336,6 +337,7 @@ def summarise_split(
     return {
         "model_label": model_label,
         "split": split,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
         "count": total,
         "feasible_task_count": len(feasible_tasks),
         "infeasible_task_count": len(infeasible_tasks),
@@ -413,9 +415,20 @@ def compare_summaries(
     base: dict[str, Any], sft: dict[str, Any], *, split: str
 ) -> dict[str, Any]:
     """Compare base and SFT summaries on the same split."""
-    if base.get("task_ids") != sft.get("task_ids"):
+    base_task_ids = base.get("task_ids")
+    sft_task_ids = sft.get("task_ids")
+    if (
+        not isinstance(base_task_ids, list)
+        or not isinstance(sft_task_ids, list)
+        or not base_task_ids
+        or base_task_ids != sft_task_ids
+    ):
         raise EvaluationError(
             f"base and SFT evaluations do not contain the same ordered task IDs for {split!r}"
+        )
+    if base.get("dataset_manifest_sha256") != sft.get("dataset_manifest_sha256"):
+        raise EvaluationError(
+            f"base and SFT evaluations use different dataset manifests for {split!r}"
         )
     comparison: dict[str, Any] = {
         "split": split,
@@ -500,6 +513,8 @@ def run_evaluation(
     output = Path(output_dir) if output_dir is not None else configured_output
     directory = evaluation_directory(output, model_label)
 
+    adapter_metadata: dict[str, Any] | None = None
+    model_spec = config.model
     if adapter_dir is not None:
         adapter_path = Path(adapter_dir)
         if not adapter_path.exists():
@@ -508,8 +523,36 @@ def run_evaluation(
             raise EvaluationError(
                 f"adapter directory has no adapter_config.json: {adapter_path}"
             )
+        metadata_path = adapter_path / "adapter_metadata.json"
+        if not metadata_path.exists():
+            raise EvaluationError(
+                f"adapter directory has no adapter_metadata.json: {adapter_path}"
+            )
+        adapter_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        saved_model = adapter_metadata.get("model")
+        if not isinstance(saved_model, dict):
+            raise EvaluationError("adapter metadata has no model provenance")
+        saved_model_id = saved_model.get("model_id")
+        saved_revision = saved_model.get("resolved_revision")
+        if saved_model_id != config.model.model_id or not isinstance(saved_revision, str) or not saved_revision:
+            raise EvaluationError(
+                "adapter model provenance is missing or does not match the configured base model"
+            )
+        model_spec = replace(config.model, revision=saved_revision)
     else:
         adapter_path = None
+
+    dataset_manifest_path = dataset_path / "dataset_meta.json"
+    if not dataset_manifest_path.exists():
+        raise EvaluationError(f"missing dataset manifest: {dataset_manifest_path}")
+    dataset_manifest = json.loads(
+        dataset_manifest_path.read_text(encoding="utf-8")
+    ).get("manifest")
+    if not isinstance(dataset_manifest, dict):
+        raise EvaluationError("dataset metadata does not contain a versioned manifest")
+    dataset_manifest_sha256 = hashlib.sha256(
+        dataset_manifest_path.read_bytes()
+    ).hexdigest()
 
     hardware = preflight(
         require_t4=config.experiment.require_t4,
@@ -525,17 +568,24 @@ def run_evaluation(
 
         torch.cuda.set_device(gpu_index)
         with measure_vram("tokenizer_load") as stage:
-            tokenizer = load_tokenizer(config.model)
+            tokenizer = load_tokenizer(model_spec)
         vram["tokenizer_load"] = stage
         with measure_vram("base_model_load") as stage:
             bundle = load_base_model(
-                config.model,
+                model_spec,
                 config.quantization,
                 device_map=f"cuda:{gpu_index}",
                 expected_device_index=gpu_index,
             )
         model = bundle.model
         vram["base_model_load"] = stage
+        if adapter_metadata is not None:
+            expected_revision = adapter_metadata["model"]["resolved_revision"]
+            if bundle.resolved_revision != expected_revision:
+                raise EvaluationError(
+                    "loaded base model revision does not match the adapter's recorded "
+                    f"revision: expected {expected_revision}, got {bundle.resolved_revision}"
+                )
 
         if adapter_path is not None:
             from peft import PeftModel
@@ -564,6 +614,7 @@ def run_evaluation(
                 split=split,
                 model_label=model_label,
                 max_new_tokens=config.evaluation.max_new_tokens,
+                dataset_manifest_sha256=dataset_manifest_sha256,
             )
             _write_jsonl(
                 directory / f"{split}.jsonl",
@@ -581,6 +632,8 @@ def run_evaluation(
             "config": config.to_dict(),
             "model_label": model_label,
             "model": bundle.to_dict(),
+            "dataset_manifest_sha256": dataset_manifest_sha256,
+            "dataset_manifest": dataset_manifest,
             "adapter_dir": None if adapter_path is None else str(adapter_path),
             "hardware": hardware.to_dict(),
             "gpu_index": gpu_index,
@@ -612,9 +665,41 @@ def run_comparison(
     splits: tuple[str, ...] = ("test", "ood_test"),
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Build a base-vs-SFT comparison from two evaluation directories."""
-    comparison: dict[str, Any] = {"splits": {}, "base_directory": str(base_directory),
-                                  "sft_directory": str(sft_directory)}
+    """Build a base-vs-SFT comparison after checking task/model provenance."""
+    base_meta_path = Path(base_directory) / "evaluation_meta.json"
+    sft_meta_path = Path(sft_directory) / "evaluation_meta.json"
+    if base_meta_path.exists() != sft_meta_path.exists():
+        raise EvaluationError("base and SFT evaluation metadata must both be present")
+    if base_meta_path.exists():
+        base_meta = json.loads(base_meta_path.read_text(encoding="utf-8"))
+        sft_meta = json.loads(sft_meta_path.read_text(encoding="utf-8"))
+        base_model = base_meta.get("model") or {}
+        sft_model = sft_meta.get("model") or {}
+        base_revision = base_model.get("resolved_revision")
+        sft_revision = sft_model.get("resolved_revision")
+        if (
+            not isinstance(base_revision, str)
+            or not base_revision
+            or base_revision != sft_revision
+            or base_model.get("model_id") != sft_model.get("model_id")
+        ):
+            raise EvaluationError(
+                "base and SFT evaluations do not use the same immutable base-model revision"
+            )
+        if (
+            not base_meta.get("dataset_manifest_sha256")
+            or base_meta.get("dataset_manifest_sha256")
+            != sft_meta.get("dataset_manifest_sha256")
+        ):
+            raise EvaluationError(
+                "base and SFT evaluations do not use the same dataset manifest"
+            )
+
+    comparison: dict[str, Any] = {
+        "splits": {},
+        "base_directory": str(base_directory),
+        "sft_directory": str(sft_directory),
+    }
     for split in splits:
         base = load_summary(base_directory, split)
         sft = load_summary(sft_directory, split)
