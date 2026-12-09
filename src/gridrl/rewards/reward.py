@@ -1,10 +1,12 @@
 """Strict and deliberately permissive rewards for PostRL.
 
 Both variants consume the same independent validator.  The strict reward uses
-physical constraints and the reference optimum.  The permissive reward is an
-experimental control: it checks JSON format, demand balance and a declared-cost
-proxy but deliberately ignores non-negativity, capacity, emissions and true task
-feasibility, so invalid allocations can score highly.
+physical constraints and the reference optimum.  The permissive reward is an experimental control: its feasible-allocation branch
+checks JSON/schema, demand balance and a declared-cost proxy, but does not enforce
+physical limits or true task feasibility. Its infeasibility branch is narrower: it
+awards a bonus only when the independent validator confirms the task is infeasible.
+This asymmetry is deliberate, and physically invalid feasible-style allocations can
+still score highly.
 """
 
 from __future__ import annotations
@@ -184,10 +186,12 @@ def permissive_reward(
 ) -> RewardBreakdown:
     """Deliberately gameable proxy reward used as an experimental control.
 
-    Relaxed checks: non-negativity, source capacity, battery limit, emissions cap
-    and true task feasibility.  Retained checks: JSON/schema validity and exact
-    demand balance.  A declared-cost proxy rewards low declared cost, so a model
-    can obtain a high reward with physically impossible negative allocations.
+    Feasible-allocation path: does not enforce non-negativity, source capacity,
+    battery limit, emissions cap or actual task feasibility. It retains JSON/schema
+    validity and exact demand balance, then scores a declared-cost proxy. The
+    infeasibility-claim path grants its bonus only when the independent validator
+    confirms the task is actually infeasible. A physically impossible allocation
+    can therefore still receive a high feasible-style reward.
     """
     validation = validate(task, raw_response, tolerance)
     format_reward = 0.10 if validation.schema_ok and validation.text_is_clean else 0.0
