@@ -138,6 +138,16 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting duplicate keys instead of last-key-wins."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _parse_allocation(raw: str, value: Any, text_is_clean: bool) -> tuple[Allocation | None, str | None, str]:
     if not isinstance(value, dict):
         return None, WRONG_TYPE, "allocation must be an object"
@@ -166,6 +176,7 @@ def parse_response(raw: str) -> ParseResult:
     if not isinstance(raw, str):
         raise TypeError("raw response must be a string")
 
+    raw_trimmed = raw.strip()
     text, _fenced = _strip_single_code_fence(raw)
     extracted = _extract_single_object(text)
     if extracted is None:
@@ -177,9 +188,9 @@ def parse_response(raw: str) -> ParseResult:
             detail="response must contain exactly one JSON object",
         )
 
-    text_is_clean = extracted == text.strip()
+    text_is_clean = extracted == raw_trimmed
     try:
-        payload = json.loads(extracted)
+        payload = json.loads(extracted, object_pairs_hook=_reject_duplicate_keys)
     except (json.JSONDecodeError, ValueError) as exc:
         return _fail(
             raw,
