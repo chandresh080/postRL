@@ -35,7 +35,7 @@ class FakeTokenizer:
     ROLE_SEP = 4
 
     def _encode(self, text: str) -> list[int]:
-        chunks = [text[index : index + 4] for index in range(0, len(text), 4)]
+        chunks = [text[index : index + 8] for index in range(0, len(text), 8)]
         return [10 + (sum(map(ord, chunk)) % 500) for chunk in chunks] or [1]
 
     def apply_chat_template(
@@ -58,6 +58,33 @@ class FakeTokenizer:
             ids.extend(self._encode("assistant"))
             ids.append(self.ROLE_SEP)
         return ids
+
+
+class PromptExpandingTokenizer(FakeTokenizer):
+    """Simulate long tokenisation without altering canonical dataset records."""
+
+    def __init__(self, expanded_prompts: set[str]) -> None:
+        self.expanded_prompts = expanded_prompts
+
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, str]],
+        tokenize: bool = True,
+        add_generation_prompt: bool = False,
+        return_dict: bool = False,
+    ) -> list[int]:
+        expanded_messages = []
+        for message in messages:
+            value = message["content"]
+            if message["role"] == "user" and value in self.expanded_prompts:
+                value += "x" * 4000
+            expanded_messages.append({**message, "content": value})
+        return super().apply_chat_template(
+            expanded_messages,
+            tokenize=tokenize,
+            add_generation_prompt=add_generation_prompt,
+            return_dict=return_dict,
+        )
 
 
 class PrefixBreakingTokenizer(FakeTokenizer):
@@ -121,16 +148,16 @@ def test_invalid_target_is_rejected(bundle, tokenizer: FakeTokenizer) -> None:
             separators=(",", ":"),
         ),
     )
-    with pytest.raises(SFTDataError, match="feasibility disagrees"):
+    with pytest.raises(SFTDataError, match="canonical reference target"):
         prepare_sft_examples([broken], tokenizer, DataSpec())
 
 
 def test_overlong_examples_are_filtered_not_truncated(bundle, tokenizer: FakeTokenizer) -> None:
     records = list(bundle.splits["train"][:4])
-    records[0] = replace(records[0], prompt=records[0].prompt + "x" * 2000)
+    expanded_tokenizer = PromptExpandingTokenizer({records[0].prompt})
     build = prepare_sft_examples(
         records,
-        tokenizer,
+        expanded_tokenizer,
         DataSpec(max_filtered_fraction=0.5),
     )
     assert len(build.examples) == 3
@@ -141,18 +168,23 @@ def test_overlong_examples_are_filtered_not_truncated(bundle, tokenizer: FakeTok
 
 
 def test_all_filtered_examples_are_rejected(bundle, tokenizer: FakeTokenizer) -> None:
-    records = [replace(record, prompt=record.prompt + "x" * 3000) for record in bundle.splits["train"][:3]]
+    records = list(bundle.splits["train"][:3])
+    expanded_tokenizer = PromptExpandingTokenizer({record.prompt for record in records})
     with pytest.raises(SFTDataError, match="all examples were filtered"):
-        prepare_sft_examples(records, tokenizer, DataSpec(max_filtered_fraction=1.0))
+        prepare_sft_examples(
+            records,
+            expanded_tokenizer,
+            DataSpec(max_filtered_fraction=1.0),
+        )
 
 
 def test_filtered_fraction_limit_is_enforced(bundle, tokenizer: FakeTokenizer) -> None:
     records = list(bundle.splits["train"][:4])
-    records[0] = replace(records[0], prompt=records[0].prompt + "x" * 2000)
+    expanded_tokenizer = PromptExpandingTokenizer({records[0].prompt})
     with pytest.raises(SFTDataError, match="filtered fraction"):
         prepare_sft_examples(
             records,
-            tokenizer,
+            expanded_tokenizer,
             DataSpec(max_filtered_fraction=0.1),
         )
 
