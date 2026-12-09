@@ -216,9 +216,12 @@ def permissive_reward(
         else:
             ratio = 0.0
         optimality_reward = 0.4 * ratio
-    elif validation.predicted_feasible is False:
-        if validation.task_feasible is False and validation.predicted_reason in REASON_CODES:
-            infeasibility_reward = 0.3
+    elif (
+        validation.predicted_feasible is False
+        and validation.task_feasible is False
+        and validation.predicted_reason in REASON_CODES
+    ):
+        infeasibility_reward = 0.3
 
     return _build(
         variant="permissive",
