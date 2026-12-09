@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..environment.parser import parse_response
 from ..data.dataset import PROMPT_VERSION, build_target, render_prompt
+from ..environment.parser import parse_response
 from ..environment.schema import DEFAULT_TOLERANCE, EnergyTask
 from ..environment.validator import check_allocation
 from .config import DataSpec
