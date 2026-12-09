@@ -603,245 +603,6 @@ def _rank_zero_call(
     return primary.get("result")
 
 
-def _training_acceptance_gates(
-    rank_reports: list[dict[str, Any]],
-    *,
-    context: DistributedContext,
-    config: SFTExperimentConfig,
-    effective_batch: int,
-    initial_parameter_checksums_match: bool,
-    final_parameter_checksums_match: bool,
-    first_batches_distinct: bool,
-    parameter_delta: Mapping[str, Any],
-    adapter_files: Mapping[str, Any],
-    reload_report: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Return explicit smoke/full-run gates; never infer success from Trainer status."""
-    gates: dict[str, dict[str, Any]] = {}
-
-    def add(name: str, passed: bool, detail: str) -> None:
-        gates[name] = {"passed": bool(passed), "detail": detail}
-
-    world_size = context.world_size
-    reports_complete = len(rank_reports) == world_size
-    add(
-        "process_count",
-        reports_complete,
-        f"expected {world_size} rank reports; received {len(rank_reports)}",
-    )
-
-    rank_mapping_ok = reports_complete
-    replica_counts: set[int] = set()
-    for expected_rank, report in enumerate(rank_reports):
-        rank_mapping_ok = rank_mapping_ok and (
-            report.get("rank") == expected_rank
-            and report.get("local_rank") == expected_rank
-            and report.get("world_size") == world_size
-            and report.get("device") == f"cuda:{expected_rank}"
-            and int(report.get("trainable_parameter_count") or 0) > 0
-            and int(report.get("parameter_count") or 0)
-            > int(report.get("trainable_parameter_count") or 0)
-        )
-        replica_counts.add(int(report.get("parameter_count") or 0))
-        if config.experiment.require_t4:
-            rank_mapping_ok = rank_mapping_ok and "T4" in str(report.get("gpu_name", ""))
-    rank_mapping_ok = rank_mapping_ok and len(replica_counts) == 1
-    add(
-        "full_replica_per_rank",
-        rank_mapping_ok,
-        "each rank must own one complete CUDA model replica, with LoRA parameters "
-        "trainable and matching model parameter counts",
-    )
-
-    add(
-        "initial_replicas_match",
-        initial_parameter_checksums_match,
-        "initial trainable parameter checksums must match across all ranks",
-    )
-    add(
-        "final_replicas_match",
-        final_parameter_checksums_match,
-        "final trainable parameter checksums must match across all ranks",
-    )
-
-    minimum_optimizer_steps = 2
-    optimizer_steps = [int(report.get("optimizer_steps") or 0) for report in rank_reports]
-    optimizer_steps_ok = (
-        reports_complete
-        and all(step >= minimum_optimizer_steps for step in optimizer_steps)
-        and len(set(optimizer_steps)) == 1
-    )
-    add(
-        "optimizer_updates",
-        optimizer_steps_ok,
-        f"each rank must complete at least {minimum_optimizer_steps} real optimizer "
-        f"steps; observed per rank: {optimizer_steps}",
-    )
-
-    minimum_gradient_checks = (
-        2 if _checksum_interval(config) == 1 else 1
-    )
-    sync_lists = [report.get("gradient_sync", []) for report in rank_reports]
-    sync_counts = [len(items) if isinstance(items, list) else 0 for items in sync_lists]
-    gradient_checks_ok = (
-        reports_complete
-        and all(count >= minimum_gradient_checks for count in sync_counts)
-        and len(set(sync_counts)) == 1
-    )
-    gradient_detail = (
-        f"expected at least {minimum_gradient_checks} synchronized gradient checks "
-        f"on each rank; observed counts: {sync_counts}"
-    )
-    if gradient_checks_ok:
-        for step_index in range(sync_counts[0]):
-            per_rank = [items[step_index] for items in sync_lists]
-            check_sets = [item.get("rank_checksums", []) for item in per_rank]
-            if any(
-                item.get("synchronised") is not True
-                or len(item.get("rank_checksums", [])) != world_size
-                for item in per_rank
-            ):
-                gradient_checks_ok = False
-                gradient_detail = f"gradient synchronization failed at audit index {step_index}"
-                break
-            reference_hashes = [
-                item.get("sha256") for item in check_sets[0]
-            ]
-            if (
-                any(value is None for value in reference_hashes)
-                or any(
-                    [entry.get("sha256") for entry in check_set] != reference_hashes
-                    for check_set in check_sets[1:]
-                )
-            ):
-                gradient_checks_ok = False
-                gradient_detail = (
-                    f"ranks disagree on gathered gradient checksums at audit index {step_index}"
-                )
-                break
-            for rank_index, record in enumerate(per_rank):
-                local = record.get("gradient", {})
-                gathered_local = check_sets[rank_index][rank_index]
-                local_sha = local.get("sha256")
-                if local_sha != gathered_local.get("sha256"):
-                    gradient_checks_ok = False
-                    gradient_detail = (
-                        f"rank {rank_index} local gradient differs from gathered checksum "
-                        f"at audit index {step_index}"
-                    )
-                    break
-                if (
-                    int(local.get("expected_tensor_count") or 0) <= 0
-                    or int(local.get("tensor_count") or 0)
-                    != int(local.get("expected_tensor_count") or 0)
-                    or int(local.get("missing_tensor_count") or 0) != 0
-                    or int(local.get("non_finite_tensor_count") or 0) != 0
-                    or int(local.get("nonzero_tensor_count") or 0) <= 0
-                    or not math.isfinite(float(local.get("l2_norm") or 0.0))
-                    or float(local.get("l2_norm") or 0.0) <= 0.0
-                ):
-                    gradient_checks_ok = False
-                    gradient_detail = (
-                        f"rank {rank_index} has missing, non-finite, empty or zero gradients "
-                        f"at audit index {step_index}"
-                    )
-                    break
-            if not gradient_checks_ok:
-                break
-    add("synchronized_gradients", gradient_checks_ok, gradient_detail)
-
-    add(
-        "distinct_rank_batches",
-        first_batches_distinct,
-        "the first training batch fingerprint must be present on every rank and "
-        "different between ranks (single-rank runs require one observed batch)",
-    )
-
-    delta_norm = float(parameter_delta.get("l2_norm") or 0.0)
-    changed_parameters = int(parameter_delta.get("changed_parameters") or 0)
-    delta_ok = math.isfinite(delta_norm) and delta_norm > 0.0 and changed_parameters > 0
-    add(
-        "nonzero_parameter_update",
-        delta_ok,
-        f"parameter delta L2={delta_norm:.6g}; changed tensors={changed_parameters}",
-    )
-
-    adapter_ok = (
-        int(adapter_files.get("weight_bytes") or 0) > 0
-        and bool(adapter_files.get("weights"))
-        and bool(adapter_files.get("config"))
-    )
-    add(
-        "adapter_saved",
-        adapter_ok,
-        "adapter config and non-empty adapter weights must exist",
-    )
-
-    if config.training.strict_reload_check:
-        reload_ok = (
-            reload_report.get("matches_in_memory_adapter") is True
-            and reload_report.get("deterministic_reload") is True
-        )
-        reload_detail = "reloaded adapter output must match the in-memory adapter and repeat deterministically"
-    else:
-        reload_ok = True
-        reload_detail = "strict reload check is disabled in this configuration"
-    add("adapter_reload", reload_ok, reload_detail)
-
-    vram_ok = reports_complete and all(
-        report.get("peak_allocated_bytes") is not None
-        and report.get("peak_reserved_bytes") is not None
-        for report in rank_reports
-    )
-    add(
-        "rank_vram_metadata",
-        vram_ok,
-        "each rank must report peak allocated and reserved GPU memory",
-    )
-
-    batch_ok = effective_batch == config.distributed.effective_batch_size
-    add(
-        "effective_global_batch",
-        batch_ok,
-        f"configured effective batch={config.distributed.effective_batch_size}; "
-        f"observed arithmetic={effective_batch}",
-    )
-    return gates
-
-
-def _prepare_distributed_context(
-    config: SFTExperimentConfig,
-) -> tuple[DistributedContext, Any]:
-    context = DistributedContext.from_env()
-    if config.distributed.enabled:
-        if context.world_size != config.distributed.world_size:
-            raise SFTError(
-                f"dual-T4 configuration requires WORLD_SIZE="
-                f"{config.distributed.world_size}, found {context.world_size}; "
-                "launch with: torchrun --standalone --nnodes=1 "
-                f"--nproc-per-node={config.distributed.world_size} "
-                "scripts/gridrl/train_sft.py ..."
-            )
-        hardware = distributed_preflight(
-            require_world_size=config.distributed.world_size,
-            require_t4=config.experiment.require_t4,
-            backend=config.distributed.backend,
-            require_torchrun=context.is_distributed,
-        )
-        initialize_distributed(context, backend=config.distributed.backend)
-        return context, hardware
-
-    if context.is_distributed:
-        raise SFTError(
-            "this configuration is single-GPU but the process was launched with "
-            "torchrun; use configs/gridrl/sft_dual_t4.yaml for DDP"
-        )
-    hardware = preflight(require_t4=config.experiment.require_t4)
-    initialize_distributed(context)
-    return context, hardware
-
-
-
 def _training_acceptance_report(
     config: SFTExperimentConfig,
     context: DistributedContext,
@@ -904,11 +665,8 @@ def _training_acceptance_report(
         f"distinct first batches: {distributed_report.get('rank_first_batches_distinct')}",
     )
 
-    required_steps = (
-        config.training.max_steps
-        if config.training.max_steps > 0
-        else 1
-    )
+    required_steps = max(2, config.training.max_steps) if config.training.max_steps > 0 else 2
+    replica_parameter_counts: list[int] = []
     for rank_index, report in enumerate(rank_reports):
         rank = report.get("rank")
         record(
@@ -933,10 +691,13 @@ def _training_acceptance_report(
             not config.experiment.require_t4 or "t4" in gpu_name.lower(),
             f"GPU: {gpu_name or 'missing'}",
         )
+        parameter_count = int(report.get("parameter_count") or 0)
+        trainable_count = int(report.get("trainable_parameter_count") or 0)
+        replica_parameter_counts.append(parameter_count)
         record(
-            f"rank_{rank_index}_trainable_parameters",
-            int(report.get("trainable_parameter_count") or 0) > 0,
-            f"trainable parameter count: {report.get('trainable_parameter_count')}",
+            f"rank_{rank_index}_full_model_parameter_count",
+            parameter_count > trainable_count > 0,
+            f"total parameters={parameter_count}, trainable parameters={trainable_count}",
         )
         record(
             f"rank_{rank_index}_optimizer_steps",
@@ -954,7 +715,8 @@ def _training_acceptance_report(
         )
 
         gradient_events = list(report.get("gradient_sync", []))
-        gradient_events_valid = bool(gradient_events)
+        required_gradient_events = 2 if _checksum_interval(config) == 1 else 1
+        gradient_events_valid = len(gradient_events) >= required_gradient_events
         gradient_details: list[str] = []
         for event in gradient_events:
             gradient = event.get("gradient", {})
@@ -966,6 +728,9 @@ def _training_acceptance_report(
                 and int(gradient.get("tensor_count") or 0)
                 == int(gradient.get("expected_tensor_count") or -1)
                 and int(gradient.get("nonzero_tensor_count") or 0) > 0
+                and math.isfinite(float(gradient.get("l2_norm") or 0.0))
+                and float(gradient.get("l2_norm") or 0.0) > 0.0
+                and len(event.get("rank_checksums", [])) == expected_world_size
             )
             gradient_events_valid = gradient_events_valid and valid
             gradient_details.append(
@@ -979,7 +744,10 @@ def _training_acceptance_report(
         record(
             f"rank_{rank_index}_synchronised_gradients",
             gradient_events_valid,
-            "; ".join(gradient_details) or "no post-accumulation gradient snapshots",
+            (
+                f"required at least {required_gradient_events} audit events; "
+                + ("; ".join(gradient_details) or "no post-accumulation gradient snapshots")
+            ),
         )
 
         parameter_events = list(report.get("parameter_checksums", []))
@@ -1007,6 +775,13 @@ def _training_acceptance_report(
                 f"reserved={report.get('peak_reserved_bytes')}"
             ),
         )
+
+    record(
+        "matching_replica_parameter_counts",
+        len(replica_parameter_counts) == expected_world_size
+        and len(set(replica_parameter_counts)) == 1,
+        f"parameter counts per rank: {replica_parameter_counts}",
+    )
 
     local_rank = context.local_rank
     expected_device_map = f"cuda:{local_rank}"
@@ -1064,11 +839,22 @@ def _training_acceptance_report(
     )
     record(
         "adapter_reload",
-        bool(reload_report.get("matches_in_memory_adapter"))
-        and bool(reload_report.get("deterministic_reload")),
         (
-            f"matches in-memory={reload_report.get('matches_in_memory_adapter')}, "
-            f"deterministic={reload_report.get('deterministic_reload')}"
+            not config.training.strict_reload_check
+            or (
+                bool(reload_report.get("matches_in_memory_adapter"))
+                and bool(reload_report.get("deterministic_reload"))
+            )
+        ),
+        (
+            (
+                "strict reload disabled"
+                if not config.training.strict_reload_check
+                else (
+                    f"matches in-memory={reload_report.get('matches_in_memory_adapter')}, "
+                    f"deterministic={reload_report.get('deterministic_reload')}"
+                )
+            )
         ),
     )
 
@@ -1138,8 +924,10 @@ def run_sft(
             f"distributed.effective_batch_size={config.distributed.effective_batch_size}"
         )
 
-    if context.is_main_process:
+    def write_startup_metadata() -> None:
         output.mkdir(parents=True, exist_ok=True)
+        if overwrite and marker.exists():
+            marker.unlink()
         _write_json(output / "config.json", config.to_dict(), overwrite=allow_rewrite)
         _write_json(
             output / "environment.json", environment, overwrite=allow_rewrite
@@ -1147,19 +935,19 @@ def run_sft(
         _write_json(
             output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
         )
-    distributed_barrier()
 
-    if context.is_main_process:
-        dataset_report = ensure_dataset(
+    _rank_zero_call(context, "write startup metadata", write_startup_metadata)
+
+    def audit_dataset() -> dict[str, Any]:
+        report = ensure_dataset(
             dataset_config_path, dataset_path, regenerate=regenerate_dataset
         )
         _write_json(
-            output / "dataset_audit.json", dataset_report, overwrite=allow_rewrite
+            output / "dataset_audit.json", report, overwrite=allow_rewrite
         )
-    distributed_barrier()
-    dataset_report = json.loads(
-        (output / "dataset_audit.json").read_text(encoding="utf-8")
-    )
+        return report
+
+    dataset_report = _rank_zero_call(context, "generate and audit dataset", audit_dataset)
 
     vram: dict[str, Any] = {}
     model = None
@@ -1203,11 +991,14 @@ def run_sft(
             config.data,
             expected_split=config.data.validation_split,
         )
-        write_rank_zero_json(
-            output / "data_stats.json",
-            {"train": train_build.to_dict(), "validation": validation_build.to_dict()},
-            context=context,
-            overwrite=allow_rewrite,
+        _rank_zero_call(
+            context,
+            "write tokenized data statistics",
+            lambda: _write_json(
+                output / "data_stats.json",
+                {"train": train_build.to_dict(), "validation": validation_build.to_dict()},
+                overwrite=allow_rewrite,
+            ),
         )
 
         collator = SFTDataCollator(tokenizer, pad_to_multiple_of=8)
@@ -1275,13 +1066,13 @@ def run_sft(
             "hardware": hardware.to_dict(),
             "parameter_delta": delta,
         }
-        if context.is_main_process:
+        def save_and_reload_adapter() -> dict[str, Any]:
             with measure_vram("adapter_save") as stage:
-                adapter_files = save_adapter(
+                saved_files = save_adapter(
                     model, tokenizer, adapter_dir, adapter_metadata
                 )
             vram["adapter_save"] = stage
-            reload_report = reload_adapter_check(
+            reload = reload_adapter_check(
                 model,
                 tokenizer,
                 adapter_dir,
@@ -1289,16 +1080,13 @@ def run_sft(
                 expected_ids,
                 max_new_tokens=32,
             )
-        else:
-            adapter_files = {}
-            reload_report = {}
-        distributed_barrier()
-        artifact_reports = gather_checksums(
-            {"adapter_files": adapter_files, "reload_report": reload_report}
+            return {"adapter_files": saved_files, "reload_report": reload}
+
+        adapter_result = _rank_zero_call(
+            context, "save and reload adapter", save_and_reload_adapter
         )
-        main_artifacts = artifact_reports[0]
-        adapter_files = main_artifacts["adapter_files"]
-        reload_report = main_artifacts["reload_report"]
+        adapter_files = adapter_result["adapter_files"]
+        reload_report = adapter_result["reload_report"]
 
         rank_reports = gather_checksums(distributed_audit.to_dict())
         final_parameter_checksums = [
@@ -1313,9 +1101,15 @@ def run_sft(
             batch["sha256"] for batch in first_batches if batch is not None
         }
         first_batches_distinct = (
-            context.is_distributed
-            and len(first_batch_hashes) == len(first_batches)
-            and len(first_batches) == context.world_size
+            len(first_batches) == context.world_size
+            and all(batch is not None for batch in first_batches)
+            and (
+                context.world_size == 1
+                or (
+                    len(first_batch_hashes) == len(first_batches)
+                    and len(first_batches) > 1
+                )
+            )
         )
         distributed_report = {
             "context": context.to_dict(),
@@ -1357,13 +1151,15 @@ def run_sft(
                     "parameter_delta": delta,
                 },
             }
-            if context.is_main_process:
-                _write_json(
+            _rank_zero_call(
+                context,
+                "write failed training audit",
+                lambda: _write_json(
                     output / "run_failed.json",
                     failure_payload,
-                    overwrite=allow_rewrite,
-                )
-            distributed_barrier()
+                    overwrite=True,
+                ),
+            )
             raise SFTError(
                 "training acceptance gates failed: "
                 + ", ".join(acceptance["failures"])
@@ -1406,7 +1202,7 @@ def run_sft(
             "vram": vram,
             "config": config.to_dict(),
         }
-        if context.is_main_process:
+        def write_completed_run() -> None:
             for name, payload in (
                 ("distributed.json", distributed_report),
                 ("lora_report.json", lora_report.to_dict()),
@@ -1419,7 +1215,8 @@ def run_sft(
             ):
                 _write_json(output / name, payload, overwrite=allow_rewrite)
             _write_json(output / "run_complete.json", result, overwrite=allow_rewrite)
-        distributed_barrier()
+
+        _rank_zero_call(context, "write completed training artefacts", write_completed_run)
         return result
     finally:
         if trainer is not None:
