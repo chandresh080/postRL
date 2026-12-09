@@ -318,10 +318,20 @@ class SolverResult:
     nit: int | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.feasible, bool):
+            raise TaskValidationError("feasible must be a boolean")
         if self.status not in {"optimal", "infeasible"}:
             raise TaskValidationError(f"unknown solver status {self.status!r}")
+        if self.feasible != (self.status == "optimal"):
+            raise TaskValidationError("feasible and solver status are inconsistent")
         if not isinstance(self.solver_status, int) or isinstance(self.solver_status, bool):
             raise TaskValidationError("solver_status must be an integer")
+        if not isinstance(self.message, str) or not isinstance(self.method, str) or not self.method:
+            raise TaskValidationError("message and method must be strings; method must be non-empty")
+        if self.nit is not None and (
+            not isinstance(self.nit, int) or isinstance(self.nit, bool) or self.nit < 0
+        ):
+            raise TaskValidationError("nit must be a non-negative integer or null")
         if self.feasible:
             if self.allocation is None or self.objective_value is None:
                 raise TaskValidationError("feasible solver result requires allocation and objective")
@@ -364,15 +374,36 @@ class SolverResult:
             raise TaskValidationError(
                 f"solver result schema mismatch: missing={missing}, unexpected={extra}"
             )
+        feasible = data["feasible"]
+        solver_status = data["solver_status"]
+        status = data["status"]
+        message = data["message"]
+        method = data["method"]
+        nit = data["nit"]
+        reason = data["infeasibility_reason"]
+        if not isinstance(feasible, bool):
+            raise TaskValidationError("feasible must be a boolean")
+        if not isinstance(status, str):
+            raise TaskValidationError("status must be a string")
+        if not isinstance(solver_status, int) or isinstance(solver_status, bool):
+            raise TaskValidationError("solver_status must be an integer")
+        if not isinstance(message, str) or not isinstance(method, str):
+            raise TaskValidationError("message and method must be strings")
+        if nit is not None and (not isinstance(nit, int) or isinstance(nit, bool)):
+            raise TaskValidationError("nit must be an integer or null")
+        if reason is not None and not isinstance(reason, str):
+            raise TaskValidationError("infeasibility_reason must be a string or null")
         allocation = data["allocation"]
+        if allocation is not None and not isinstance(allocation, Mapping):
+            raise TaskValidationError("allocation must be an object or null")
         return cls(
-            feasible=bool(data["feasible"]),
+            feasible=feasible,
             allocation=None if allocation is None else Allocation.from_dict(allocation),
             objective_value=data["objective_value"],
-            status=str(data["status"]),
-            solver_status=int(data["solver_status"]),
-            message=str(data["message"]),
-            infeasibility_reason=data["infeasibility_reason"],
-            method=str(data["method"]),
-            nit=None if data["nit"] is None else int(data["nit"]),
+            status=status,
+            solver_status=solver_status,
+            message=message,
+            infeasibility_reason=reason,
+            method=method,
+            nit=nit,
         )
