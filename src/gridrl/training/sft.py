@@ -910,44 +910,56 @@ def run_sft(
     allow_rewrite = overwrite or resume is not None
 
     _require_training_stack()
-    context, hardware = _prepare_distributed_context(config)
-    seed_everything(config.training.seed)
-    environment = collect_environment()
-    effective_batch = effective_global_batch_size(
-        config.training.per_device_train_batch_size,
-        config.training.gradient_accumulation_steps,
-        context.world_size,
-    )
-    if effective_batch != config.distributed.effective_batch_size:
-        raise SFTError(
-            f"effective global batch size {effective_batch} does not match "
-            f"distributed.effective_batch_size={config.distributed.effective_batch_size}"
-        )
+    try:
+        context, hardware = _prepare_distributed_context(config)
+    except BaseException:
+        with suppress(Exception):
+            destroy_process_group()
+        raise
 
-    def write_startup_metadata() -> None:
-        output.mkdir(parents=True, exist_ok=True)
-        if overwrite and marker.exists():
-            marker.unlink()
-        _write_json(output / "config.json", config.to_dict(), overwrite=allow_rewrite)
-        _write_json(
-            output / "environment.json", environment, overwrite=allow_rewrite
+    try:
+        seed_everything(config.training.seed)
+        environment = collect_environment()
+        effective_batch = effective_global_batch_size(
+            config.training.per_device_train_batch_size,
+            config.training.gradient_accumulation_steps,
+            context.world_size,
         )
-        _write_json(
-            output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
-        )
+        if effective_batch != config.distributed.effective_batch_size:
+            raise SFTError(
+                f"effective global batch size {effective_batch} does not match "
+                f"distributed.effective_batch_size={config.distributed.effective_batch_size}"
+            )
 
-    _rank_zero_call(context, "write startup metadata", write_startup_metadata)
+        def write_startup_metadata() -> None:
+            output.mkdir(parents=True, exist_ok=True)
+            if overwrite and marker.exists():
+                marker.unlink()
+            _write_json(output / "config.json", config.to_dict(), overwrite=allow_rewrite)
+            _write_json(
+                output / "environment.json", environment, overwrite=allow_rewrite
+            )
+            _write_json(
+                output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
+            )
 
-    def audit_dataset() -> dict[str, Any]:
-        report = ensure_dataset(
-            dataset_config_path, dataset_path, regenerate=regenerate_dataset
-        )
-        _write_json(
-            output / "dataset_audit.json", report, overwrite=allow_rewrite
-        )
-        return report
+        _rank_zero_call(context, "write startup metadata", write_startup_metadata)
 
-    dataset_report = _rank_zero_call(context, "generate and audit dataset", audit_dataset)
+        def audit_dataset() -> dict[str, Any]:
+            report = ensure_dataset(
+                dataset_config_path, dataset_path, regenerate=regenerate_dataset
+            )
+            _write_json(
+                output / "dataset_audit.json", report, overwrite=allow_rewrite
+            )
+            return report
+
+        dataset_report = _rank_zero_call(context, "generate and audit dataset", audit_dataset)
+
+    except BaseException:
+        with suppress(Exception):
+            destroy_process_group()
+        raise
 
     vram: dict[str, Any] = {}
     model = None
