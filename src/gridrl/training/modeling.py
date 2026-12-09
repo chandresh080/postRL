@@ -390,33 +390,51 @@ def initialize_distributed(
     *,
     backend: str = "nccl",
 ) -> DistributedContext:
-    """Assign the worker device and initialise NCCL exactly once.
+    """Initialise distributed state through Accelerate before loading the model.
 
-    Accelerate/Trainer reuse an already-initialised process group, so this is
-    not a competing initialisation layer.
+    PartialState owns process-group setup and device selection. Transformers'
+    Trainer later reuses the same Accelerate state instead of competing with a
+    separately managed distributed runtime.
     """
     torch = _require_torch()
     context = context or DistributedContext.from_env()
-    if torch.cuda.is_available():
-        torch.cuda.set_device(context.local_rank)
     if not context.is_distributed:
+        if torch.cuda.is_available():
+            torch.cuda.set_device(context.local_rank)
         return context
     if not torch.distributed.is_available():
         raise HardwareError("torch.distributed is unavailable")
+    if backend == "nccl" and not torch.distributed.is_nccl_available():
+        raise HardwareError("NCCL is unavailable; dual-T4 DDP requires NCCL")
+    try:
+        from accelerate import PartialState
+    except ImportError as exc:  # pragma: no cover - training dependency
+        raise DependencyError(
+            "accelerate is required to initialise the distributed training state"
+        ) from exc
+
+    state = PartialState(backend=backend)
     if not torch.distributed.is_initialized():
-        if backend == "nccl" and not torch.distributed.is_nccl_available():
-            raise HardwareError("NCCL is unavailable; dual-T4 DDP requires NCCL")
-        torch.distributed.init_process_group(
-            backend=backend,
-            init_method="env://",
-            world_size=context.world_size,
-            rank=context.global_rank,
-        )
-    actual_world_size = torch.distributed.get_world_size()
-    if actual_world_size != context.world_size:
+        raise HardwareError("Accelerate did not initialise the distributed process group")
+    if state.num_processes != context.world_size:
         raise HardwareError(
-            f"process group world size {actual_world_size} does not match "
+            f"Accelerate world size {state.num_processes} does not match "
             f"WORLD_SIZE={context.world_size}"
+        )
+    if state.process_index != context.global_rank:
+        raise HardwareError(
+            f"Accelerate rank {state.process_index} does not match RANK={context.global_rank}"
+        )
+    if state.local_process_index != context.local_rank:
+        raise HardwareError(
+            "Accelerate local rank "
+            f"{state.local_process_index} does not match LOCAL_RANK={context.local_rank}"
+        )
+    device_type = getattr(state.device, "type", None)
+    device_index = getattr(state.device, "index", None)
+    if device_type != "cuda" or device_index != context.local_rank:
+        raise HardwareError(
+            f"Accelerate selected {state.device!s}; expected cuda:{context.local_rank}"
         )
     return context
 
@@ -424,7 +442,13 @@ def initialize_distributed(
 def distributed_barrier() -> None:
     torch = _require_torch()
     if torch.distributed.is_available() and torch.distributed.is_initialized():
-        torch.distributed.barrier()
+        try:
+            from accelerate import PartialState
+        except ImportError as exc:  # pragma: no cover - training dependency
+            raise DependencyError(
+                "accelerate is required for distributed process coordination"
+            ) from exc
+        PartialState().wait_for_everyone()
 
 
 def destroy_process_group() -> None:
