@@ -109,3 +109,24 @@ def test_solver_result_invariants() -> None:
         SolverResult(False, allocation, None, "infeasible", 2, "bad", "unknown")
     with pytest.raises(TaskValidationError, match="documented reason"):
         SolverResult(False, None, None, "infeasible", 2, "bad", None)
+
+
+def test_solver_result_from_dict_rejects_coercive_types() -> None:
+    result = SolverResult(True, Allocation(10.0, 10.0, 10.0, 10.0), 100.0, "optimal", 0, "ok", None)
+    payload = result.to_dict()
+    payload["feasible"] = "false"
+    with pytest.raises(TaskValidationError, match="feasible must be a boolean"):
+        SolverResult.from_dict(payload)
+
+    payload = result.to_dict()
+    payload["solver_status"] = True
+    with pytest.raises(TaskValidationError, match="solver_status must be an integer"):
+        SolverResult.from_dict(payload)
+
+
+def test_solver_result_from_dict_rejects_status_mismatch() -> None:
+    result = SolverResult(True, Allocation(10.0, 10.0, 10.0, 10.0), 100.0, "optimal", 0, "ok", None)
+    payload = result.to_dict()
+    payload["status"] = "infeasible"
+    with pytest.raises(TaskValidationError, match="feasible and solver status are inconsistent"):
+        SolverResult.from_dict(payload)
