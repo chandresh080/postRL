@@ -1,15 +1,11 @@
 [project]
-name = "ope"
+name = "postrl"
 version = "0.1.0"
-description = "Off-policy evaluation estimators on synthetic bandits and the Open Bandit Dataset"
+description = "PostRL: reinforcement-learning-based LLM post-training for constrained energy allocation"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "numpy>=1.26",
-    "pandas>=2.2",
     "scipy>=1.13",
-    "scikit-learn>=1.5",
-    "matplotlib>=3.9",
-    "mlflow>=2.13",
     "pyyaml>=6.0",
 ]
 
@@ -24,8 +20,13 @@ dev = [
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+# Exploratory diagnostics notebook; the maintained Phase 3 notebook is linted.
+extend-exclude = ["notebooks/kaggle/voltrl-v1.ipynb"]

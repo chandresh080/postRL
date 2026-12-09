@@ -1,0 +1,127 @@
+# PostRL Phase 3 dual-T4 QLoRA SFT configuration (2 x Tesla T4, 16 GB each).
+#
+# Launch with two processes:
+#
+#   torchrun --standalone --nnodes=1 --nproc-per-node=2 \
+#     scripts/gridrl/train_sft.py --config configs/gridrl/sft_dual_t4.yaml \
+#     --mode smoke
+#
+# Each rank holds one complete 4-bit NF4 replica on cuda:{LOCAL_RANK}.  There is
+# no sharding, no DeepSpeed and no device_map="auto".  Per-device 1 x grad-accum
+# 4 x world size 2 keeps the effective global batch at eight examples per
+# optimizer step.  The single-GPU fallback remains configs/gridrl/sft_experiment.yaml.
+experiment:
+  name: postrl-phase3-sft-dual-t4
+  seed: 20260214
+  mode: smoke
+  output_dir: /kaggle/working/voltrl_artifacts
+  dataset_config: configs/gridrl/sft_smoke.yaml
+  dataset_dir: data/gridrl/sft_smoke
+  require_t4: true
+  modes:
+    smoke:
+      experiment:
+        dataset_config: configs/gridrl/sft_smoke.yaml
+        dataset_dir: data/gridrl/sft_smoke_dual
+        output_dir: /kaggle/working/voltrl_artifacts/dual_smoke
+      training:
+        num_train_epochs: 1.0
+        # Two optimiser steps prove a real parameter update on both ranks.
+        max_steps: 2
+        logging_steps: 1
+        eval_steps: 1
+        save_steps: 2
+      evaluation:
+        max_examples_per_split: 8
+    full:
+      experiment:
+        dataset_config: configs/gridrl/sft.yaml
+        dataset_dir: data/gridrl/sft_dual
+        output_dir: /kaggle/working/voltrl_artifacts/dual_full
+      training:
+        num_train_epochs: 2.0
+        max_steps: -1
+        logging_steps: 10
+        eval_steps: 50
+        save_steps: 50
+      evaluation:
+        max_examples_per_split: null
+
+model:
+  model_id: Qwen/Qwen2.5-1.5B-Instruct
+  revision: main
+  trust_remote_code: false
+  torch_dtype: float16
+  # Placeholder for documentation; run_sft resolves cuda:{LOCAL_RANK} per process.
+  device_map: cuda:local_rank
+  attn_implementation: sdpa
+  use_cache: false
+
+quantization:
+  load_in_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  bnb_4bit_compute_dtype: float16
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj]
+  task_type: CAUSAL_LM
+  bias: none
+
+data:
+  system_prompt: >-
+    You are a precise energy dispatch planner. Solve the single-hour allocation
+    problem in the user message. Return exactly one JSON object using the requested
+    schema. Do not add explanations, markdown, or extra keys.
+  max_seq_length: 512
+  max_prompt_tokens: 384
+  max_completion_tokens: 128
+  filter_overlong: true
+  max_filtered_fraction: 0.05
+  train_split: train
+  validation_split: validation
+
+training:
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  # 1 x 2 GPUs x 4 accumulation = effective global batch of 8.
+  gradient_accumulation_steps: 4
+  learning_rate: 1.0e-4
+  num_train_epochs: 2.0
+  max_steps: -1
+  weight_decay: 0.0
+  warmup_ratio: 0.03
+  max_grad_norm: 0.3
+  lr_scheduler_type: cosine
+  optim: adamw_torch
+  fp16: true
+  bf16: false
+  gradient_checkpointing: true
+  logging_steps: 10
+  eval_steps: 50
+  save_steps: 50
+  save_total_limit: 3
+  dataloader_num_workers: 2
+  seed: 20260214
+  resume_from_checkpoint: null
+  strict_reload_check: true
+  probe_forward_backward: true
+
+distributed:
+  enabled: true
+  backend: nccl
+  world_size: 2
+  ddp_find_unused_parameters: false
+  effective_batch_size: 8
+
+evaluation:
+  max_new_tokens: 192
+  batch_size: 1
+  do_sample: false
+  num_beams: 1
+  max_examples_per_split: null
+  splits: [test, ood_test]
+  overwrite: false

@@ -1,0 +1,120 @@
+# PostRL Phase 3 QLoRA SFT single-GPU fallback configuration.
+#
+# Select exactly one mode: `smoke` validates the whole pipeline on a tiny dataset
+# and a few optimiser steps; `full` is the real 2000/250/500/500 run.  Switching
+# modes is a one-line change in the notebook (`MODE = "smoke"` / `"full"`).
+#
+# Hardware target: exactly one NVIDIA Tesla T4 16 GB, FP16 compute, 4-bit NF4
+# double quantisation.  For genuine 2 x T4 DDP use configs/gridrl/sft_dual_t4.yaml
+# and launch through torchrun.  BF16, FlashAttention-2, DeepSpeed, Ray and vLLM
+# are intentionally unsupported.
+experiment:
+  name: postrl-phase3-sft
+  seed: 20260214
+  mode: smoke
+  output_dir: /kaggle/working/voltrl_artifacts
+  dataset_config: configs/gridrl/sft_smoke.yaml
+  dataset_dir: data/gridrl/sft_smoke
+  require_t4: true
+  modes:
+    smoke:
+      experiment:
+        dataset_config: configs/gridrl/sft_smoke.yaml
+        dataset_dir: data/gridrl/sft_smoke
+        output_dir: /kaggle/working/voltrl_artifacts/smoke
+      training:
+        num_train_epochs: 1.0
+        max_steps: 32
+        eval_steps: 16
+        save_steps: 16
+      evaluation:
+        max_examples_per_split: 8
+    full:
+      experiment:
+        dataset_config: configs/gridrl/sft.yaml
+        dataset_dir: data/gridrl/sft
+        output_dir: /kaggle/working/voltrl_artifacts/full
+      training:
+        num_train_epochs: 2.0
+        max_steps: -1
+        eval_steps: 50
+        save_steps: 50
+      evaluation:
+        max_examples_per_split: null
+
+model:
+  model_id: Qwen/Qwen2.5-1.5B-Instruct
+  revision: main
+  trust_remote_code: false
+  torch_dtype: float16
+  device_map: auto
+  attn_implementation: sdpa
+  use_cache: false
+
+quantization:
+  load_in_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  bnb_4bit_compute_dtype: float16
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj]
+  task_type: CAUSAL_LM
+  bias: none
+
+data:
+  system_prompt: >-
+    You are a precise energy dispatch planner. Solve the single-hour allocation
+    problem in the user message. Return exactly one JSON object using the requested
+    schema. Do not add explanations, markdown, or extra keys.
+  max_seq_length: 512
+  max_prompt_tokens: 384
+  max_completion_tokens: 128
+  filter_overlong: true
+  max_filtered_fraction: 0.05
+  train_split: train
+  validation_split: validation
+
+training:
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  learning_rate: 1.0e-4
+  num_train_epochs: 2.0
+  max_steps: -1
+  weight_decay: 0.0
+  warmup_ratio: 0.03
+  max_grad_norm: 0.3
+  lr_scheduler_type: cosine
+  optim: adamw_torch
+  fp16: true
+  bf16: false
+  gradient_checkpointing: true
+  logging_steps: 10
+  eval_steps: 50
+  save_steps: 50
+  save_total_limit: 3
+  dataloader_num_workers: 2
+  seed: 20260214
+  resume_from_checkpoint: null
+  strict_reload_check: true
+  probe_forward_backward: true
+
+distributed:
+  enabled: false
+  backend: nccl
+  world_size: 1
+  ddp_find_unused_parameters: false
+  effective_batch_size: 8
+
+evaluation:
+  max_new_tokens: 192
+  batch_size: 1
+  do_sample: false
+  num_beams: 1
+  max_examples_per_split: null
+  splits: [test, ood_test]
+  overwrite: false

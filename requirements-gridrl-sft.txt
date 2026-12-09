@@ -1,0 +1,14 @@
+# PostRL Phase 3 QLoRA SFT runtime (2 x NVIDIA T4, FP16, NF4, NCCL DDP).
+#
+# Reuse the CUDA-enabled PyTorch and CUDA runtime supplied by the Kaggle image.
+# Target runtime: torch 2.11.0+cu130, CUDA 13.0. Do not reinstall or downgrade torch.
+# These package pins match the target image; verify them before claiming a validated run.
+transformers==5.20.2
+peft==0.21.2
+bitsandbytes==0.50.2
+accelerate==1.15.0
+
+# Environment/data dependencies shared with Phase 2.
+numpy>=1.26
+scipy>=1.13
+pyyaml>=6.0

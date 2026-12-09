@@ -1,0 +1,67 @@
+# PostRL Phase 3 SFT smoke dataset configuration (small, fast).
+#
+# Sizes: 32 train / 8 validation / 8 test / 8 OOD.  Use this to validate the
+# notebook, masking, adapter save/reload and evaluation pipeline before a full run.
+# Units: demand/capacity in MW for a one-hour interval, cost in currency/MWh,
+# emissions in kg CO2e/MWh, emissions limit in kg CO2e.
+generator:
+  version: "phase3-sft-smoke-v1"
+  seed: 20260214
+  tolerance: 1.0e-6
+
+  splits:
+    train:
+      size: 32
+      distribution: in_distribution
+    validation:
+      size: 8
+      distribution: in_distribution
+    test:
+      size: 8
+      distribution: in_distribution
+    ood_test:
+      size: 8
+      distribution: ood
+
+  family_mix:
+    feasible: 0.62
+    boundary: 0.08
+    zero_demand: 0.05
+    zero_capacity: 0.07
+    infeasible_capacity: 0.09
+    infeasible_emissions: 0.09
+
+  distributions:
+    in_distribution:
+      demand: {low: 15.0, high: 90.0}
+      solar_capacity: {low: 0.0, high: 45.0}
+      wind_capacity: {low: 10.0, high: 50.0}
+      conventional_capacity: {low: 30.0, high: 80.0}
+      battery_capacity: {low: 0.0, high: 25.0}
+      solar_cost: {low: 4.0, high: 14.0}
+      wind_cost: {low: 6.0, high: 18.0}
+      conventional_cost: {low: 28.0, high: 65.0}
+      battery_cost: {low: 10.0, high: 30.0}
+      solar_emissions: {low: 0.0, high: 5.0}
+      wind_emissions: {low: 0.0, high: 8.0}
+      conventional_emissions: {low: 350.0, high: 650.0}
+      battery_emissions: {low: 5.0, high: 30.0}
+      emissions_limit_probability: 0.40
+      emissions_slack: {low: 1.05, high: 1.50}
+
+    ood:
+      demand: {low: 220.0, high: 320.0}
+      solar_capacity: {low: 40.0, high: 80.0}
+      wind_capacity: {low: 80.0, high: 140.0}
+      conventional_capacity: {low: 180.0, high: 300.0}
+      battery_capacity: {low: 20.0, high: 50.0}
+      solar_cost: {low: 10.0, high: 25.0}
+      wind_cost: {low: 12.0, high: 30.0}
+      conventional_cost: {low: 60.0, high: 120.0}
+      battery_cost: {low: 25.0, high: 55.0}
+      solar_emissions: {low: 1.0, high: 5.0}
+      wind_emissions: {low: 2.0, high: 8.0}
+      conventional_emissions: {low: 450.0, high: 800.0}
+      battery_emissions: {low: 10.0, high: 40.0}
+      emissions_limit_probability: 0.80
+      emissions_slack: {low: 1.005, high: 1.05}

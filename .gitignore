@@ -1,11 +1,23 @@
-data/*
-!data/.gitkeep
-mlruns/
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-.venv/
-venv/
+
+# Generated PostRL data and run artefacts
+data/*
+results/gridrl/*
+!results/gridrl/.gitkeep
+dist/
+checkpoints/
+adapters/
+*.safetensors
+*.ckpt
+voltrl_artifacts/
+
+# Jupyter
+.ipynb_checkpoints/
+notebooks/**/.ipynb_checkpoints/

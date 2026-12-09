@@ -1,4 +1,4 @@
-name: CI
+name: PostRL CI
 
 on:
   push:
@@ -13,9 +13,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install pinned dependencies
+      - name: Install project and development dependencies
         run: python -m pip install -e ".[dev]"
       - name: Lint
         run: make lint
-      - name: Test with coverage
+      - name: Test
         run: make test

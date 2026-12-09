@@ -1,0 +1,816 @@
+"""End-to-end QLoRA supervised fine-tuning for PostRL Phase 3.
+
+The pipeline supports the original single-GPU T4 fallback and genuine two-GPU
+NCCL DDP.  Both paths use 4-bit NF4 base weights, LoRA adapters, completion-only
+loss and ``transformers.Trainer``.  No RL, TRL, DeepSpeed, Ray, vLLM or manual
+DDP wrapping is involved.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import inspect
+import json
+import math
+import os
+import time
+from collections.abc import Mapping
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from ..config import GeneratorConfig
+from ..data.generate import generate_dataset
+from ..data.leakage import check_leakage
+from ..utils.reproducibility import seed_everything
+from .config import (
+    SFTExperimentConfig,
+    effective_global_batch_size,
+    load_sft_config,
+)
+from .modeling import (
+    DependencyError,
+    DistributedContext,
+    checksums_match,
+    collect_environment,
+    destroy_process_group,
+    device_map_for_context,
+    distributed_barrier,
+    distributed_preflight,
+    gather_checksums,
+    generate_greedy_ids,
+    gradient_checksum,
+    initialize_distributed,
+    inject_lora,
+    load_base_model,
+    load_tokenizer,
+    measure_vram,
+    parameter_checksum,
+    parameter_delta_norm,
+    preflight,
+    release_model,
+    reload_adapter_check,
+    resolve_resume_checkpoint,
+    run_forward_backward_probe,
+    save_adapter,
+    snapshot_trainable,
+)
+from .sft_data import (
+    SFTDataCollator,
+    TokenizedSFTDataset,
+    load_split_records,
+    prepare_sft_examples,
+)
+
+
+class SFTError(RuntimeError):
+    """Raised when the Phase 3 training pipeline cannot complete safely."""
+
+
+def _require_training_stack() -> None:
+    missing: list[str] = []
+    for name in ("torch", "transformers", "peft", "bitsandbytes", "accelerate"):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+    if missing:
+        raise DependencyError(
+            "Phase 3 training requires the optional GPU stack; missing: "
+            + ", ".join(missing)
+            + ". Install requirements-gridrl-sft.txt on the Kaggle T4 runtime."
+        )
+
+
+def resolve_project_root(config_path: str | Path, project_root: str | Path | None) -> Path:
+    if project_root is not None:
+        return Path(project_root)
+    resolved = Path(config_path).resolve()
+    # configs/gridrl/sft_experiment.yaml -> repository root
+    return resolved.parents[2]
+
+
+def resolve_training_paths(
+    config: SFTExperimentConfig,
+    project_root: str | Path,
+    *,
+    dataset_dir: str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Resolve config paths while honouring writable Kaggle overrides.
+
+    Overrides are used verbatim and are never rebased beneath ``project_root``,
+    which keeps generated datasets out of the read-only ``/kaggle/input`` mount.
+    """
+    dataset_config_path, configured_dataset, configured_output = config.resolve_paths(
+        project_root
+    )
+    resolved_dataset = (
+        Path(dataset_dir) if dataset_dir is not None else configured_dataset
+    )
+    resolved_output = Path(output_dir) if output_dir is not None else configured_output
+    return dataset_config_path, resolved_dataset, resolved_output
+
+
+def _write_json(path: Path, payload: Any, *, overwrite: bool) -> None:
+    if path.exists() and not overwrite:
+        raise SFTError(
+            f"refusing to overwrite existing artefact {path}; pass overwrite=True "
+            "or choose a fresh output directory"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
+def write_rank_zero_json(
+    path: Path,
+    payload: Any,
+    *,
+    context: DistributedContext,
+    overwrite: bool,
+) -> None:
+    """Shared artefacts are owned by rank zero; other ranks never write them."""
+    if context.is_main_process:
+        _write_json(path, payload, overwrite=overwrite)
+
+
+def ensure_dataset(
+    dataset_config_path: str | Path,
+    dataset_dir: str | Path,
+) -> dict[str, Any]:
+    """Generate the configured dataset if it is absent, then audit it."""
+    dataset_dir = Path(dataset_dir)
+    config_path = Path(dataset_config_path)
+    if not config_path.exists():
+        raise SFTError(f"dataset config does not exist: {config_path}")
+    generator_config = GeneratorConfig.from_yaml(config_path)
+    expected = {
+        name: dataset_dir / f"{name}.jsonl" for name in generator_config.splits
+    }
+    missing = [str(path) for path in expected.values() if not path.exists()]
+    if missing:
+        bundle = generate_dataset(generator_config)
+        bundle.write(dataset_dir)
+        records = list(bundle.records)
+        generated = True
+    else:
+        from ..data.dataset import read_jsonl
+
+        records = [record for path in expected.values() for record in read_jsonl(path)]
+        generated = False
+
+    audit = check_leakage(records)
+    if not audit.is_clean:
+        raise SFTError(
+            "dataset leakage audit failed: " + json.dumps(audit.to_dict(), sort_keys=True)
+        )
+    return {"generated": generated, "audit": audit.to_dict()}
+
+
+def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path) -> Any:
+    """Build ``TrainingArguments`` with the pinned PostRL settings."""
+    from transformers import TrainingArguments
+
+    training = config.training
+    checkpoint_dir = Path(output_dir) / "checkpoints"
+    kwargs: dict[str, Any] = {
+        "output_dir": str(checkpoint_dir),
+        "run_name": config.experiment.name,
+        "per_device_train_batch_size": training.per_device_train_batch_size,
+        "per_device_eval_batch_size": training.per_device_eval_batch_size,
+        "gradient_accumulation_steps": training.gradient_accumulation_steps,
+        "learning_rate": training.learning_rate,
+        "num_train_epochs": training.num_train_epochs,
+        "max_steps": training.max_steps,
+        "weight_decay": training.weight_decay,
+        "warmup_ratio": training.warmup_ratio,
+        "max_grad_norm": training.max_grad_norm,
+        "lr_scheduler_type": training.lr_scheduler_type,
+        "optim": training.optim,
+        "fp16": training.fp16,
+        "bf16": training.bf16,
+        "gradient_checkpointing": training.gradient_checkpointing,
+        "logging_steps": training.logging_steps,
+        "eval_steps": training.eval_steps,
+        "save_steps": training.save_steps,
+        "save_total_limit": training.save_total_limit,
+        "save_strategy": "steps",
+        "logging_strategy": "steps",
+        "dataloader_num_workers": training.dataloader_num_workers,
+        "dataloader_pin_memory": True,
+        "seed": training.seed,
+        "data_seed": training.seed,
+        "report_to": [],
+        "remove_unused_columns": False,
+        "label_names": ["labels"],
+        "load_best_model_at_end": False,
+        "save_safetensors": True,
+        "use_cpu": False,
+        "fp16_full_eval": False,
+        "bf16_full_eval": False,
+        "prediction_loss_only": True,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "ddp_find_unused_parameters": config.distributed.ddp_find_unused_parameters,
+        "ddp_backend": config.distributed.backend,
+        "ddp_timeout": 1800,
+    }
+    parameters = set(inspect.signature(TrainingArguments.__init__).parameters)
+    kwargs = {key: value for key, value in kwargs.items() if key in parameters}
+    for strategy_key in ("eval_strategy", "evaluation_strategy"):
+        candidate = dict(kwargs)
+        candidate[strategy_key] = "steps"
+        try:
+            return TrainingArguments(**candidate)
+        except TypeError:
+            continue
+    return TrainingArguments(**kwargs)
+
+
+def batch_fingerprint(inputs: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Identify the first training batch each rank consumes.
+
+    Accelerate shards the logical batch stream across ranks.  Recording the first
+    batch fingerprint lets ``distributed.json`` show that the workers are not
+    silently reusing the same examples.
+    """
+    tensor = inputs.get("input_ids")
+    if tensor is None:
+        return None
+    values = tensor.detach().to("cpu").tolist()
+    encoded = json.dumps(values, separators=(",", ":")).encode("utf-8")
+    return {
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "shape": list(tensor.shape),
+    }
+
+
+def _trainer_classes() -> tuple[Any, Any]:
+    """Create Trainer subclasses without importing transformers at module import."""
+    from transformers import Trainer, TrainerCallback
+
+    class LossRecordingTrainer(Trainer):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.loss_history: list[float] = []
+            self.distributed_audit: Any = None
+
+        def training_step(self, model: Any, inputs: Any, *args: Any, **kwargs: Any) -> Any:
+            audit = getattr(self, "distributed_audit", None)
+            if audit is not None:
+                audit.observe_batch(inputs)
+            return super().training_step(model, inputs, *args, **kwargs)
+
+        def compute_loss(
+            self,
+            model: Any,
+            inputs: dict[str, Any],
+            return_outputs: bool = False,
+            **kwargs: Any,
+        ) -> Any:
+            loss, outputs = super().compute_loss(
+                model, inputs, return_outputs=True, **kwargs
+            )
+            if loss is not None:
+                self.loss_history.append(float(loss.detach().float().item()))
+            return (loss, outputs) if return_outputs else loss
+
+    class GradientAuditCallback(TrainerCallback):
+        def __init__(self) -> None:
+            self.norms: list[float] = []
+            self._handles: list[Any] = []
+
+        def register(self, model: Any) -> None:
+            """Attach gradient hooks explicitly; do not rely on callback kwargs."""
+            for _, parameter in model.named_parameters():
+                if parameter.requires_grad:
+                    self._handles.append(parameter.register_hook(self._record))
+
+        def on_train_begin(
+            self, args: Any, state: Any, control: Any, **kwargs: Any
+        ) -> None:
+            if self._handles:
+                return
+            model = kwargs.get("model")
+            if model is not None:
+                self.register(model)
+
+        def _record(self, gradient: Any) -> Any:
+            if gradient is not None:
+                self.norms.append(float(gradient.detach().float().norm()))
+            return gradient
+
+        def on_train_end(
+            self, args: Any, state: Any, control: Any, **kwargs: Any
+        ) -> None:
+            for handle in self._handles:
+                handle.remove()
+            self._handles.clear()
+
+        def to_dict(self) -> dict[str, Any]:
+            finite = [norm for norm in self.norms if math.isfinite(norm)]
+            return {
+                "hook_calls": len(self.norms),
+                "finite_hook_calls": len(finite),
+                "nonzero_hook_calls": sum(1 for norm in finite if norm > 0.0),
+                "min": min(finite) if finite else None,
+                "max": max(finite) if finite else None,
+                "mean": (sum(finite) / len(finite)) if finite else None,
+                "all_finite": len(finite) == len(self.norms),
+            }
+
+    return LossRecordingTrainer, GradientAuditCallback
+
+
+def _distributed_audit_callback() -> Any:
+    """Build the rank-aware audit callback with a deferred torch import."""
+    from transformers import TrainerCallback
+
+    class DistributedAuditCallback(TrainerCallback):
+        def __init__(
+            self,
+            context: DistributedContext,
+            model: Any,
+            *,
+            checksum_interval: int,
+        ) -> None:
+            self.context = context
+            self.model = model
+            self.checksum_interval = max(1, checksum_interval)
+            self.optimizer_steps = 0
+            self.gradient_sync: list[dict[str, Any]] = []
+            self.parameter_checksums: list[dict[str, Any]] = []
+            self.first_batch: dict[str, Any] | None = None
+            self._optimizer_hook: Any = None
+
+        def observe_batch(self, inputs: Mapping[str, Any]) -> None:
+            if self.first_batch is None:
+                self.first_batch = batch_fingerprint(inputs)
+                if hasattr(self, "rank_report"):
+                    self.rank_report["first_batch"] = self.first_batch
+
+        def _gpu_name(self) -> str:
+            import torch
+
+            if not torch.cuda.is_available():
+                return "cpu"
+            return torch.cuda.get_device_name(self.context.local_rank)
+
+        def on_train_begin(
+            self, args: Any, state: Any, control: Any, **kwargs: Any
+        ) -> None:
+            import torch
+
+            optimizer = kwargs.get("optimizer")
+            if optimizer is None:
+                # CallbackHandler may expose the live optimizer either on the
+                # callback or through the explicit trainer reference below.
+                optimizer = getattr(self, "optimizer", None)
+            if optimizer is None:
+                trainer = getattr(self, "trainer", None)
+                optimizer = getattr(trainer, "optimizer", None)
+            if optimizer is not None:
+                self._optimizer_hook = optimizer.register_step_pre_hook(
+                    self._on_optimizer_step
+                )
+            self.initial_parameters = parameter_checksum(self.model)
+            self.initial_parameter_ranks = gather_checksums(self.initial_parameters)
+            self.initial_parameters_match = checksums_match(self.initial_parameter_ranks)
+            self.rank_report: dict[str, Any] = {
+                "rank": self.context.global_rank,
+                "local_rank": self.context.local_rank,
+                "world_size": self.context.world_size,
+                "gpu_name": self._gpu_name(),
+                "device": str(next(self.model.parameters()).device),
+                "trainable_parameter_count": sum(
+                    parameter.numel()
+                    for parameter in self.model.parameters()
+                    if parameter.requires_grad
+                ),
+                "initial_parameter_checksum": self.initial_parameters,
+                "initial_parameter_checksums_match": self.initial_parameters_match,
+                "optimizer_steps": 0,
+                "first_batch": self.first_batch,
+                "gradient_sync": self.gradient_sync,
+                "parameter_checksums": self.parameter_checksums,
+                "peak_allocated_bytes": None,
+                "peak_reserved_bytes": None,
+            }
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats(self.context.local_rank)
+
+        def _on_optimizer_step(self, optimizer: Any, args: Any, kwargs: Any) -> None:
+            self.optimizer_steps += 1
+            self.rank_report["optimizer_steps"] = self.optimizer_steps
+            if (self.optimizer_steps - 1) % self.checksum_interval != 0:
+                return
+            checksum = gradient_checksum(self.model)
+            ranks = gather_checksums(checksum)
+            self.gradient_sync.append(
+                {
+                    "optimizer_step": self.optimizer_steps,
+                    "global_step": int(getattr(self.trainer.state, "global_step", 0)),
+                    "gradient": checksum,
+                    "rank_checksums": ranks,
+                    "synchronised": checksums_match(ranks),
+                }
+            )
+
+        def on_step_end(
+            self, args: Any, state: Any, control: Any, **kwargs: Any
+        ) -> None:
+            step = int(getattr(state, "global_step", 0))
+            if step % self.checksum_interval != 0:
+                return
+            if self.parameter_checksums and self.parameter_checksums[-1]["global_step"] == step:
+                return
+            checksum = parameter_checksum(self.model)
+            ranks = gather_checksums(checksum)
+            self.parameter_checksums.append(
+                {
+                    "global_step": step,
+                    "parameters": checksum,
+                    "rank_checksums": ranks,
+                    "synchronised": checksums_match(ranks),
+                }
+            )
+
+        def on_train_end(
+            self, args: Any, state: Any, control: Any, **kwargs: Any
+        ) -> None:
+            import torch
+
+            if self._optimizer_hook is not None:
+                self._optimizer_hook.remove()
+                self._optimizer_hook = None
+            final = parameter_checksum(self.model)
+            ranks = gather_checksums(final)
+            self.rank_report["final_parameter_checksum"] = final
+            self.rank_report["final_parameter_checksums_match"] = checksums_match(ranks)
+            if torch.cuda.is_available():
+                self.rank_report["peak_allocated_bytes"] = int(
+                    torch.cuda.max_memory_allocated(self.context.local_rank)
+                )
+                self.rank_report["peak_reserved_bytes"] = int(
+                    torch.cuda.max_memory_reserved(self.context.local_rank)
+                )
+                self.rank_report["peak_allocated_gb"] = (
+                    self.rank_report["peak_allocated_bytes"] / (1024**3)
+                )
+                self.rank_report["peak_reserved_gb"] = (
+                    self.rank_report["peak_reserved_bytes"] / (1024**3)
+                )
+
+        def to_dict(self) -> dict[str, Any]:
+            return dict(self.rank_report)
+
+    return DistributedAuditCallback
+
+
+def _checksum_interval(config: SFTExperimentConfig) -> int:
+    if config.training.max_steps != -1 and config.training.max_steps <= 8:
+        return 1
+    return max(1, config.training.logging_steps)
+
+
+def _prepare_distributed_context(
+    config: SFTExperimentConfig,
+) -> tuple[DistributedContext, Any]:
+    context = DistributedContext.from_env()
+    if config.distributed.enabled:
+        if context.world_size != config.distributed.world_size:
+            raise SFTError(
+                f"dual-T4 configuration requires WORLD_SIZE="
+                f"{config.distributed.world_size}, found {context.world_size}; "
+                "launch with: torchrun --standalone --nnodes=1 "
+                f"--nproc-per-node={config.distributed.world_size} "
+                "scripts/gridrl/train_sft.py ..."
+            )
+        hardware = distributed_preflight(
+            require_world_size=config.distributed.world_size,
+            require_t4=config.experiment.require_t4,
+            backend=config.distributed.backend,
+            require_torchrun=context.is_distributed,
+        )
+        initialize_distributed(context, backend=config.distributed.backend)
+        return context, hardware
+
+    if context.is_distributed:
+        raise SFTError(
+            "this configuration is single-GPU but the process was launched with "
+            "torchrun; use configs/gridrl/sft_dual_t4.yaml for DDP"
+        )
+    hardware = preflight(require_t4=config.experiment.require_t4)
+    initialize_distributed(context)
+    return context, hardware
+
+
+def run_sft(
+    config_path: str | Path,
+    *,
+    mode: str | None = None,
+    project_root: str | Path | None = None,
+    dataset_dir: str | Path | None = None,
+    output_dir: str | Path | None = None,
+    resume_from_checkpoint: str | bool | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Run the full Phase 3 SFT pipeline and write auditable artefacts.
+
+    The function refuses to run without CUDA and, under the dual-T4 config,
+    without exactly two T4s and a two-process torchrun environment.  Only rank
+    zero writes shared artefacts; every rank participates in training.
+    """
+    config = load_sft_config(config_path, mode=mode)
+    root = resolve_project_root(config_path, project_root)
+    dataset_config_path, dataset_path, configured_output = resolve_training_paths(
+        config,
+        root,
+        dataset_dir=dataset_dir,
+        output_dir=output_dir,
+    )
+    output = Path(configured_output)
+    marker = output / "run_complete.json"
+    if marker.exists() and not overwrite:
+        raise SFTError(
+            f"training artefacts already exist in {output}; pass overwrite=True "
+            "to rerun or use a fresh mode/output directory"
+        )
+
+    # Resolve resumption before loading models so an explicit/auto checkpoint is
+    # validated on every rank and interrupted-run metadata may be rewritten.
+    resume_value = (
+        resume_from_checkpoint
+        if resume_from_checkpoint is not None
+        else config.training.resume_from_checkpoint
+    )
+    resume = resolve_resume_checkpoint(resume_value, output / "checkpoints")
+    allow_rewrite = overwrite or resume is not None
+
+    _require_training_stack()
+    context, hardware = _prepare_distributed_context(config)
+    seed_everything(config.training.seed)
+    environment = collect_environment()
+    effective_batch = effective_global_batch_size(
+        config.training.per_device_train_batch_size,
+        config.training.gradient_accumulation_steps,
+        context.world_size,
+    )
+    if effective_batch != config.distributed.effective_batch_size:
+        raise SFTError(
+            f"effective global batch size {effective_batch} does not match "
+            f"distributed.effective_batch_size={config.distributed.effective_batch_size}"
+        )
+
+    if context.is_main_process:
+        output.mkdir(parents=True, exist_ok=True)
+        _write_json(output / "config.json", config.to_dict(), overwrite=allow_rewrite)
+        _write_json(
+            output / "environment.json", environment, overwrite=allow_rewrite
+        )
+        _write_json(
+            output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
+        )
+    distributed_barrier()
+
+    if context.is_main_process:
+        dataset_report = ensure_dataset(dataset_config_path, dataset_path)
+        _write_json(
+            output / "dataset_audit.json", dataset_report, overwrite=allow_rewrite
+        )
+    distributed_barrier()
+    dataset_report = json.loads(
+        (output / "dataset_audit.json").read_text(encoding="utf-8")
+    )
+
+    vram: dict[str, Any] = {}
+    model = None
+    trainer = None
+    try:
+        with measure_vram("tokenizer_load") as stage:
+            tokenizer = load_tokenizer(config.model)
+        vram["tokenizer_load"] = stage
+
+        with measure_vram("base_model_load") as stage:
+            bundle = load_base_model(
+                config.model,
+                config.quantization,
+                device_map=device_map_for_context(context),
+                expected_device_index=context.local_rank,
+            )
+        model = bundle.model
+        vram["base_model_load"] = stage
+
+        with measure_vram("lora_injection") as stage:
+            model, lora_report = inject_lora(
+                model,
+                config.lora,
+                gradient_checkpointing=config.training.gradient_checkpointing,
+            )
+        vram["lora_injection"] = stage
+
+        train_records = load_split_records(dataset_path, config.data.train_split)
+        validation_records = load_split_records(
+            dataset_path, config.data.validation_split
+        )
+        train_build = prepare_sft_examples(
+            train_records,
+            tokenizer,
+            config.data,
+            expected_split=config.data.train_split,
+        )
+        validation_build = prepare_sft_examples(
+            validation_records,
+            tokenizer,
+            config.data,
+            expected_split=config.data.validation_split,
+        )
+        write_rank_zero_json(
+            output / "data_stats.json",
+            {"train": train_build.to_dict(), "validation": validation_build.to_dict()},
+            context=context,
+            overwrite=allow_rewrite,
+        )
+
+        collator = SFTDataCollator(tokenizer, pad_to_multiple_of=8)
+        train_dataset = TokenizedSFTDataset(train_build.examples)
+        validation_dataset = TokenizedSFTDataset(validation_build.examples)
+
+        probe: dict[str, Any] | None = None
+        if config.training.probe_forward_backward:
+            probe_batch = collator([train_build.examples[0].to_dataset_row()])
+            with measure_vram("forward_backward_probe") as stage:
+                probe = run_forward_backward_probe(model, probe_batch)
+            vram["forward_backward_probe"] = stage
+        probe_ranks = gather_checksums(probe or {})
+
+        snapshot = snapshot_trainable(model)
+        initial_parameters = parameter_checksum(model)
+        initial_parameter_ranks = gather_checksums(initial_parameters)
+
+        LossRecordingTrainer, GradientAuditCallback = _trainer_classes()
+        DistributedAuditCallback = _distributed_audit_callback()
+        arguments = build_training_arguments(config, output)
+        gradient_audit = GradientAuditCallback()
+        gradient_audit.register(model)
+        distributed_audit = DistributedAuditCallback(
+            context,
+            model,
+            checksum_interval=_checksum_interval(config),
+        )
+        trainer = LossRecordingTrainer(
+            model=model,
+            args=arguments,
+            train_dataset=train_dataset,
+            eval_dataset=validation_dataset,
+            data_collator=collator,
+            callbacks=[gradient_audit, distributed_audit],
+        )
+        # Give the audit callback a direct reference so the optimizer hook is
+        # attached even when CallbackHandler does not forward it as a kwarg.
+        distributed_audit.trainer = trainer
+        trainer.distributed_audit = distributed_audit
+        started = time.perf_counter()
+        with measure_vram("training") as stage:
+            train_output = trainer.train(
+                resume_from_checkpoint=None if resume is None else str(resume)
+            )
+        vram["training"] = stage
+        training_seconds = time.perf_counter() - started
+
+        with measure_vram("validation_loss") as stage:
+            validation_metrics = trainer.evaluate()
+        vram["validation_loss"] = stage
+
+        delta = parameter_delta_norm(model, snapshot)
+        prompt_example = validation_build.examples[0]
+        prompt_ids = prompt_example.input_ids[: prompt_example.prompt_tokens]
+        expected_ids = generate_greedy_ids(model, tokenizer, prompt_ids, max_new_tokens=32)
+
+        adapter_dir = output / "adapter"
+        adapter_metadata = {
+            "experiment": config.experiment.to_dict(),
+            "model": bundle.to_dict(),
+            "lora": lora_report.to_dict(),
+            "training": config.training.to_dict(),
+            "distributed": config.distributed.to_dict(),
+            "hardware": hardware.to_dict(),
+            "parameter_delta": delta,
+        }
+        if context.is_main_process:
+            with measure_vram("adapter_save") as stage:
+                adapter_files = save_adapter(
+                    model, tokenizer, adapter_dir, adapter_metadata
+                )
+            vram["adapter_save"] = stage
+            reload_report = reload_adapter_check(
+                model,
+                tokenizer,
+                adapter_dir,
+                prompt_ids,
+                expected_ids,
+                max_new_tokens=32,
+            )
+        else:
+            adapter_files = {}
+            reload_report = {}
+        distributed_barrier()
+
+        rank_reports = gather_checksums(distributed_audit.to_dict())
+        final_parameter_checksums = [
+            report.get("final_parameter_checksum") for report in rank_reports
+        ]
+        final_checksums_complete = (
+            len(final_parameter_checksums) == context.world_size
+            and all(checksum is not None for checksum in final_parameter_checksums)
+        )
+        first_batches = [report.get("first_batch") for report in rank_reports]
+        first_batch_hashes = {
+            batch["sha256"] for batch in first_batches if batch is not None
+        }
+        first_batches_distinct = (
+            context.is_distributed
+            and len(first_batch_hashes) == len(first_batches)
+            and len(first_batches) == context.world_size
+        )
+        distributed_report = {
+            "context": context.to_dict(),
+            "hardware": hardware.to_dict(),
+            "effective_global_batch_size": effective_batch,
+            "per_device_train_batch_size": config.training.per_device_train_batch_size,
+            "gradient_accumulation_steps": config.training.gradient_accumulation_steps,
+            "world_size": context.world_size,
+            "initial_parameter_checksums": initial_parameter_ranks,
+            "final_parameter_checksums": final_parameter_checksums,
+            "final_parameter_checksums_complete": final_checksums_complete,
+            "final_parameter_checksums_match": final_checksums_complete
+            and checksums_match(final_parameter_checksums),
+            "probe_rank_reports": probe_ranks,
+            "rank_first_batches": first_batches,
+            "rank_first_batches_distinct": first_batches_distinct,
+            "rank_reports": rank_reports,
+        }
+
+        result: dict[str, Any] = {
+            "status": "complete",
+            "mode": config.experiment.mode,
+            "model": bundle.to_dict(),
+            "hardware": hardware.to_dict(),
+            "environment": environment,
+            "dataset": {
+                "config": str(dataset_config_path),
+                "dir": str(dataset_path),
+                **dataset_report,
+            },
+            "data": {
+                "train": train_build.stats.to_dict(),
+                "validation": validation_build.stats.to_dict(),
+            },
+            "lora": lora_report.to_dict(),
+            "distributed": distributed_report,
+            "probe": probe,
+            "training": {
+                "seconds": training_seconds,
+                "metrics": dict(train_output.metrics),
+                "log_history": list(trainer.state.log_history),
+                "losses": trainer.loss_history,
+                "gradient_audit": gradient_audit.to_dict(),
+                "validation_metrics": dict(validation_metrics),
+                "parameter_delta": delta,
+            },
+            "adapter": {
+                "dir": str(adapter_dir),
+                "files": adapter_files,
+                "reload_check": reload_report,
+            },
+            "vram": vram,
+            "config": config.to_dict(),
+        }
+        if context.is_main_process:
+            for name, payload in (
+                ("distributed.json", distributed_report),
+                ("lora_report.json", lora_report.to_dict()),
+                ("probe.json", probe),
+                ("gradient_audit.json", gradient_audit.to_dict()),
+                ("parameter_delta.json", delta),
+                ("adapter_files.json", adapter_files),
+                ("adapter_reload.json", reload_report),
+                ("vram.json", vram),
+            ):
+                _write_json(output / name, payload, overwrite=allow_rewrite)
+            _write_json(output / "run_complete.json", result, overwrite=allow_rewrite)
+        distributed_barrier()
+        return result
+    finally:
+        if trainer is not None:
+            del trainer
+        if model is not None:
+            with suppress(Exception):  # pragma: no cover - best-effort cleanup
+                release_model(model)
+        with suppress(Exception):  # pragma: no cover - best-effort teardown
+            destroy_process_group()

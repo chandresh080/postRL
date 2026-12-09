@@ -1,0 +1,240 @@
+# Phase 3 — Kaggle Dual-T4 Run Guide
+
+This guide describes the genuine two-GPU QLoRA SFT run in
+`docs/gridrl/PHASE3_SFT_DESIGN.md`. It assumes a free Kaggle GPU session and no paid
+services.
+
+## 1. Build and upload the source archive
+
+From the repository root on the machine that has the source:
+
+```bash
+PYTHONPATH=src python scripts/gridrl/package_source.py \
+  --output dist/voltrl_phase3_source.zip
+```
+
+The archive contains source, configs, scripts, tests, docs, the notebook and
+`requirements-gridrl-sft.txt`. It excludes generated datasets, results, model weights,
+adapters, checkpoints and caches.
+
+Upload `dist/voltrl_phase3_source.zip` as a new **Kaggle dataset**. The notebook searches
+`/kaggle/input/**/voltrl_phase3_source.zip` and extracts it to
+`/kaggle/working/voltrl_src`.
+
+## 2. Create the notebook session
+
+1. Create a Kaggle notebook from `notebooks/kaggle/voltrl_phase3_sft.ipynb`, or import the
+   notebook from the source archive.
+2. Add the source ZIP dataset to the notebook.
+3. In **Settings → Accelerator**, select **GPU T4 x2**. The preflight fails on one GPU.
+4. Enable Internet if the model needs to be downloaded.
+5. Do not enable TPU.
+
+The trainer requires the target Kaggle stack:
+
+```text
+torch 2.11.0+cu130 / CUDA 13.0
+transformers 5.20.2
+peft 0.21.2
+accelerate 1.15.0
+bitsandbytes 0.50.2
+```
+
+Do not reinstall or downgrade `torch`. If a package import fails, inspect the installed
+versions before changing anything; the notebook prints the relevant versions in the
+preflight cell.
+
+## 3. Run the smoke pipeline first
+
+Open the notebook and keep the defaults:
+
+```python
+RUN_BASE_EVAL = True
+RUN_FULL = False
+OVERWRITE = False
+```
+
+Run the cells in order:
+
+1. Source and run switches
+2. Hardware and NCCL preflight
+3. Configuration and smoke dataset generation/audit
+4. Base-model evaluation
+5. DDP smoke run through torchrun
+6. SFT adapter evaluation
+7. Base-vs-SFT comparison
+8. Artefact listing
+
+The smoke cell launches:
+
+```text
+torchrun --standalone --nnodes=1 --nproc-per-node=2
+  scripts/gridrl/train_sft.py
+  --config configs/gridrl/sft_dual_t4.yaml
+  --mode smoke
+  --dataset-dir /kaggle/working/voltrl_data/dual_smoke
+  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke
+```
+
+Two optimiser steps are requested. Each rank receives different examples from the same
+logical stream. The effective global batch is 8 = micro-batch 1 × 2 GPUs × accumulation 4.
+
+## 4. What the smoke run must prove
+
+Check the streamed torchrun log and the artefacts. The run is not valid unless evidence
+shows:
+
+- torchrun started two processes and both exited zero
+- `distributed.json`: world size 2, ranks 0 and 1, local ranks 0 and 1
+- `distributed.json`: rank 0 on `cuda:0` and rank 1 on `cuda:1`, with the expected T4 name
+- `lora_report.json`: nonzero trainable and frozen parameters
+- `probe.json`: finite loss and finite, nonzero gradients
+- `gradient_audit.json`: finite gradient norms during training
+- `distributed.json`: at least one optimiser step on each rank
+- `distributed.json`: `rank_first_batches_distinct: true`
+- `distributed.json`: gradient checksums synchronised across ranks
+- `distributed.json`: final LoRA checksums identical across ranks
+- `parameter_delta.json`: nonzero L2 delta and at least one changed trainable parameter
+- `adapter_reload.json`: `matches_in_memory_adapter: true` and
+  `deterministic_reload: true`
+- `distributed.json`: peak allocated and reserved VRAM reported separately for each rank
+- `evaluation/base/*_summary.json` and `evaluation/sft/*_summary.json`: both splits present
+- `evaluation/comparison.json`: rate and gap deltas for `test` and `ood_test`
+
+Smoke results are a pipeline check, not model-quality evidence.
+
+## 5. Full run
+
+Only after the smoke run passes, set `RUN_FULL = True` and run the guarded full cell, or
+launch manually:
+
+```bash
+torchrun --standalone --nnodes=1 --nproc-per-node=2 \
+  scripts/gridrl/train_sft.py \
+  --config configs/gridrl/sft_dual_t4.yaml --mode full \
+  --project-root /kaggle/working/voltrl_src \
+  --dataset-dir /kaggle/working/voltrl_data/dual_full \
+  --output-dir /kaggle/working/voltrl_artifacts/dual_full \
+  --overwrite
+```
+
+Full mode uses:
+
+- 2000 train / 250 validation / 500 test / 500 OOD records
+- 2 epochs
+- micro-batch 1, gradient accumulation 4, world size 2
+- max sequence length 512
+- LoRA r=8, alpha=16, dropout=0.05
+- FP16 compute, 4-bit NF4 double quantisation
+- gradient checkpointing
+
+Expect hours, not minutes. Actual time depends on model download speed, sequence lengths
+and node contention.
+
+## 6. Resume after a disconnect
+
+Checkpoints are written under:
+
+```text
+/kaggle/working/voltrl_artifacts/dual_full/checkpoints/checkpoint-*
+```
+
+Set in the experiment YAML:
+
+```yaml
+training:
+  resume_from_checkpoint: "auto"
+```
+
+or pass `--resume-from-checkpoint auto` / an explicit path to `train_sft.py`. Every rank
+resolves the same path before any model is loaded, and a resolved checkpoint permits the
+interrupted run's metadata files to be rewritten. `run_sft` accepts `null`, `true`,
+`"auto"` or a path. A completed run still refuses to be overwritten unless `OVERWRITE =
+True`; use a fresh output directory or an explicit overwrite for a deliberate rerun.
+
+## 7. Inspect and export artefacts
+
+The notebook lists every artefact under `/kaggle/working/voltrl_artifacts/dual_smoke/`.
+At minimum, download or save:
+
+- `run_complete.json`, `distributed.json`
+- `hardware.json`, `environment.json`, `config.json`
+- `data_stats.json`, `dataset_audit.json`
+- `lora_report.json`, `probe.json`, `gradient_audit.json`, `parameter_delta.json`
+- `adapter_files.json`, `adapter_reload.json`, `vram.json`
+- `launch.json`, `launch.log`
+- `adapter/` (LoRA adapter and tokenizer)
+- `evaluation/base/`, `evaluation/sft/`, `evaluation/comparison.json`
+
+Do not commit adapters, checkpoints, generated datasets or evaluation artefacts to git.
+
+## 8. Troubleshooting
+
+### `HardwareError: expected exactly 2 visible GPUs`
+
+The session is not on **GPU T4 x2**. Switch the accelerator and restart the session. Do not
+disable the check to make a single-GPU run look distributed.
+
+### `HardwareError: ... not a Tesla T4`
+
+The assigned GPUs are not T4s. Select **GPU T4 x2**; do not relax the check.
+
+### `HardwareError: NCCL is unavailable`
+
+The PyTorch build cannot use NCCL. Reuse Kaggle's CUDA-enabled PyTorch image; do not switch
+to Gloo and call it DDP validation.
+
+### `WORLD_SIZE=2 ... found 1`
+
+The script was started with plain `python` instead of torchrun. Use the notebook launch
+cell or the `torchrun --nproc-per-node=2` command above.
+
+### torchrun exits nonzero
+
+The launcher streams the worker log, writes `launch.log`, records the return code in
+`launch.json`, and raises rather than returning a partial result. Read the first traceback
+in the worker log; rank-specific errors include the failing rank.
+
+### CUDA out of memory
+
+Each T4 holds one complete 4-bit replica plus activations. If a full run OOMs:
+
+- keep micro-batch 1 and sequence length 512
+- keep gradient accumulation 4 and world size 2
+- reduce `max_prompt_tokens`/`max_completion_tokens` only with a documented data-policy
+  change
+- restart the session to clear the CUDA cache
+- do not switch to BF16, model sharding or DeepSpeed in this phase
+
+### `assistant formatting is not a prefix of the full chat`
+
+The tokenizer/chat-template version produced a prompt that is not a token prefix of the
+full conversation. The pipeline fails rather than guessing. Re-check the Kaggle
+`transformers`/`tokenizers` versions and the Qwen chat template.
+
+### `refusing to overwrite existing artefact`
+
+Set `OVERWRITE = True` for a deliberate rerun or use a fresh output directory. This guard
+prevents a partial run from being mistaken for a complete one.
+
+### `dataset leakage audit failed`
+
+Generated data contains duplicate IDs, cross-split duplicates or a train/OOD overlap. Do
+not train on it. Regenerate with the configured seed and inspect `dataset_audit.json`.
+
+### `filtered fraction ... exceeds`
+
+Too many examples exceed the token budget. Inspect `data_stats.json`. Raise budgets only
+if the context window and T4 memory allow it, and document the change. Never truncate
+targets silently.
+
+## 9. Claim policy
+
+- CPU tests with mocked torch do not prove NCCL, DDP or T4 behaviour.
+- Smoke mode passing means the two-process pipeline ran end to end on that Kaggle session;
+  it is not evidence that SFT improves quality.
+- A full-run claim requires the full dataset and schedule to complete, with the artefacts
+  above available for inspection.
+- Report base and SFT metrics separately for `test` and `ood_test`. Do not average them
+  into one headline number without also showing both.
+- If the run did not happen, say so.
