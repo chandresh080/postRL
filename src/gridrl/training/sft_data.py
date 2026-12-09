@@ -7,13 +7,15 @@ filtered; valid JSON targets are never silently truncated.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..environment.parser import parse_response
-from ..data.dataset import build_target, render_prompt
+from ..data.dataset import PROMPT_VERSION, build_target, render_prompt
 from ..environment.schema import DEFAULT_TOLERANCE, EnergyTask
 from ..environment.validator import check_allocation
 from .config import DataSpec
@@ -309,10 +311,26 @@ def load_split_records(dataset_dir: str | Path, split: str) -> list[Any]:
     """Read one JSONL split and verify every record declares the expected split."""
     from ..data.dataset import read_jsonl
 
-    path = Path(dataset_dir) / f"{split}.jsonl"
+    directory = Path(dataset_dir)
+    path = directory / f"{split}.jsonl"
+    metadata_path = directory / "dataset_meta.json"
     if not path.exists():
         raise SFTDataError(f"missing dataset split: {path}")
+    if not metadata_path.exists():
+        raise SFTDataError(f"missing dataset manifest: {metadata_path}")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    manifest = metadata.get("manifest")
+    if not isinstance(manifest, dict) or manifest.get("prompt_version") != PROMPT_VERSION:
+        raise SFTDataError("dataset manifest is missing or uses a stale prompt version")
+    entry = manifest.get("split_files", {}).get(split)
+    if not isinstance(entry, dict) or entry.get("path") != path.name:
+        raise SFTDataError(f"dataset manifest has no valid entry for split {split!r}")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != entry.get("sha256"):
+        raise SFTDataError(f"dataset split {split!r} hash does not match its manifest")
     records = read_jsonl(path)
+    if len(records) != entry.get("count"):
+        raise SFTDataError(f"dataset split {split!r} count does not match its manifest")
     if not records:
         raise SFTDataError(f"dataset split is empty: {path}")
     for record in records:
@@ -320,6 +338,7 @@ def load_split_records(dataset_dir: str | Path, split: str) -> list[Any]:
             raise SFTDataError(
                 f"{record.task.task_id}: expected split {split!r}, got {record.task.split!r}"
             )
+        validate_record_target(record)
     return records
 
 
