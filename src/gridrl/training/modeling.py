@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import gc
 import hashlib
-from datetime import timedelta
 import importlib.metadata
 import json
 import math
@@ -19,6 +18,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
