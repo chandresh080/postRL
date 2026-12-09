@@ -1,5 +1,3 @@
-"""Make targets for the PostRL research project."""
-
 PYTHON ?= python3
 PYTHONPATH ?= src
 
