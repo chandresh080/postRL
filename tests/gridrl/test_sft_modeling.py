@@ -104,12 +104,22 @@ def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
     assert find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-10"
 
 
-def test_find_latest_checkpoint_requires_optimizer_and_scheduler_state(
+@pytest.mark.parametrize(
+    "missing_file",
+    (
+        "optimizer.pt",
+        "scheduler.pt",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+    ),
+)
+def test_find_latest_checkpoint_requires_all_model_and_optimizer_state(
     tmp_path: Path,
+    missing_file: str,
 ) -> None:
     checkpoint = tmp_path / "checkpoint-3"
     _write_resumable_checkpoint(checkpoint, global_step=3, max_steps=10)
-    (checkpoint / "optimizer.pt").unlink()
+    (checkpoint / missing_file).unlink()
     assert find_latest_checkpoint(tmp_path) is None
 
 
