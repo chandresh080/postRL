@@ -218,7 +218,7 @@ def _write_comparison_evaluation(
         rows_path = directory / f"{split}.jsonl"
         summary_path = directory / f"{split}_summary.json"
         rows_path.write_text(
-            "".join(json.dumps(row) + "\\n" for row in rows),
+            "".join(json.dumps(row) + "\n" for row in rows),
             encoding="utf-8",
         )
         summary_path.write_text(json.dumps(summary), encoding="utf-8")
