@@ -89,6 +89,13 @@ def test_notebook_has_required_cells() -> None:
         "class_balanced_per_example_completion_ce",
         "postrl_full_evaluation_report_v3.json",
         "RESET_DATASETS",
+        "bitsandbytes==0.50.2",
+        "load_split_records(dataset_dir, split)",
+        "expected_task_ids",
+        "observed_task_ids != expected_task_ids",
+        "probe_audit",
+        "expected_mode=\"smoke\"",
+        "expected_mode=\"full\"",
     ):
         assert required in code_text
 
@@ -97,7 +104,12 @@ def test_notebook_has_required_cells() -> None:
     assert code_text.index('mode="smoke"') < code_text.index('mode="full"')
     assert "sft_path.write_text" not in code_text
     assert "CONFIG_PATH.write_text" not in code_text
+    assert "--no-deps" in code_text
+    assert "torch==2.11.0" not in code_text
     assert "postrl-v2.ipynb" not in code_text
+    cell_ids = [cell["id"] for cell in notebook["cells"]]
+    assert len(cell_ids) == len(set(cell_ids))
+    assert all(1 <= len(cell_id) <= 64 for cell_id in cell_ids)
     assert sum("launch_distributed_sft(" in "".join(cell["source"]) for cell in notebook["cells"]) == 2
     assert "ThreadPoolExecutor" not in code_text
     assert all(cell["cell_type"] in {"markdown", "code"} for cell in notebook["cells"])
