@@ -59,7 +59,7 @@ The notebook uses isolated paths:
 - Full dataset: `/kaggle/working/postrl_data/dual_full_v3`
 - Full outputs: `/kaggle/working/postrl_artifacts/dual_full_v3`
 
-These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. Completed evaluation reuse additionally checks the exact ordered task IDs and row count in both each split's JSONL file and its summary; partial, reordered or stale evaluations are rejected.
+These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. Completed evaluation reuse requires schema-v2 metadata, verifies the adapter directory digest and both the JSONL-row and summary-file digests, then checks exact ordered task IDs, row counts and split labels. Modified, partial, reordered or stale evaluation artifacts are rejected. Paired base-vs-SFT comparison repeats the metadata, digest, model-revision and dataset-manifest checks rather than trusting summary files alone.
 
 Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 520/128/680 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
@@ -93,7 +93,9 @@ The base-model evaluation is performed on the full 500-example test and 500-exam
 - `RESET_OUTPUTS = True`: clear the selected artifact directories. When full mode is enabled, both smoke and full artifacts are cleared.
 - `RESET_DATASETS = True`: regenerate the selected dataset directories. When full mode is enabled, both smoke and full datasets are cleared.
 - For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not set this for a completed run, and do not combine resume with output/data resets or overwrite. The notebook rejects a resume request when `run_complete.json` already exists. Rerun the notebook from the beginning.
-- Before resuming, the trainer verifies that the checkpoint is inside the same run's `checkpoints/` directory, that the saved training configuration still matches (excluding only the resume selector), and that the original dataset manifest is unchanged. A missing or mismatched provenance record stops the resume before the prior metadata is overwritten. Use the original configuration/data, or start with a fresh output directory; do not resume after changing training hyperparameters.
+- Automatic checkpoint selection ignores directories without `trainer_state.json`, so a partially written newer checkpoint does not hide the newest resumable checkpoint. The selected checkpoint must be a direct child of the same run's `checkpoints/` directory.
+- Before resuming, the trainer verifies the saved configuration, exact dataset manifest, a SHA-256 fingerprint of the source code/scripts/configs/notebook/requirements, and the Python/CUDA/package-version fingerprint. Missing or mismatched provenance stops the resume before old metadata is rewritten. A run created before these fingerprints existed cannot be resumed; start a fresh output directory instead. Do not resume after changing source, training hyperparameters, dataset or runtime versions.
+- The training acceptance gate now checks the actual Trainer optimizer-step count against its computed target, not merely that one or more updates occurred. A run is not marked complete when training stopped early.
 
 A pre-v3 `run_complete.json` or evaluation is never considered a valid v3 run because it lives outside the v3 directories and does not share the v3 configuration/data manifest.
 
@@ -110,7 +112,7 @@ The full run writes:
 - `postrl_full_evaluation_report_v3.json`
 - `postrl_dual_t4_full_v3_artifacts.zip`
 
-The report includes training/validation losses, class counts and weights, distributed diagnostics, test/OOD metrics, per-family metrics, task-ID hashes and prioritised failure examples. It distinguishes false-feasible claims, false-infeasible claims, valid allocations, infeasibility-reason accuracy and optimality.
+The report includes training/validation losses, class counts and weights, distributed diagnostics, test/OOD metrics, per-family metrics, task-ID hashes and prioritised failure examples. It distinguishes false-feasible claims, false-infeasible claims, valid allocations, infeasibility-reason accuracy and optimality. It also reports exact-format JSON cleanliness separately from parseability, schema validity and task validity: a correct JSON object wrapped in explanatory prose may be parseable and schema-valid, but does not count as a clean strict-format response.
 
 Do not commit model adapters, checkpoints, generated datasets or run artifacts to Git.
 
