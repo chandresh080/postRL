@@ -129,6 +129,13 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
         "num_beams": 1,
         "max_new_tokens": 192,
     }
+    assert sum(item["count"] for item in summary["by_family"].values()) == 4
+    assert sum(
+        item["task_valid_response_count"] for item in summary["by_family"].values()
+    ) == summary["task_valid_response_count"]
+    assert sum(
+        item["false_feasible_claim_count"] for item in summary["by_family"].values()
+    ) == summary["false_feasible_claim_count"]
 
 
 def test_empty_results_are_rejected() -> None:
