@@ -124,6 +124,9 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["latency_seconds"]["count"] == 4
     assert summary["latency_seconds"]["mean"] == pytest.approx(0.35)
     assert summary["output_tokens"]["mean"] == pytest.approx(7.25)
+    assert summary["by_family"]["feasible"]["count"] == 3
+    assert summary["by_family"]["infeasible_capacity"]["count"] == 1
+    assert summary["by_family"]["infeasible_capacity"]["false_feasible_claim_rate"] == 1.0
     assert summary["decoding"] == {
         "do_sample": False,
         "num_beams": 1,
@@ -148,6 +151,8 @@ def test_compare_summaries_reports_deltas(mixed_results) -> None:
     assert comparison["rates"]["false_feasible_claim_rate"]["delta"] == pytest.approx(-1.0)
     assert comparison["optimality"]["mean"]["delta"] == pytest.approx(0.01)
     assert comparison["notes"]["gap_direction"] == "lower_is_better"
+    assert "feasible" in comparison["by_family"]
+    assert "infeasible_capacity" in comparison["by_family"]
 
 
 def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
