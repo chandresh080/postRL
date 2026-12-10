@@ -666,6 +666,64 @@ def test_training_acceptance_requires_every_ddp_gate() -> None:
     assert result["failures"] == []
 
 
+def test_training_acceptance_allows_one_remaining_full_resume_step() -> None:
+    config, context, distributed = _valid_acceptance_inputs()
+    config = load_sft_config(DUAL_CONFIG, mode="full")
+    for report in distributed["rank_reports"]:
+        report["optimizer_steps"] = 1
+    result = _training_acceptance_report(
+        config,
+        context,
+        distributed,
+        {"device_map": "cuda:0", "loaded_device": "cuda:0"},
+        {"trainable_parameters": 10, "trainable_tensor_count": 2},
+        [1.5, 1.2],
+        {"all_finite": True, "nonzero_hook_calls": 4},
+        {"l2_norm": 0.1, "changed_parameters": 2},
+        {
+            "config": "adapter_config.json",
+            "weights": ["adapter_model.safetensors"],
+            "weight_bytes": 1024,
+        },
+        {
+            "matches_in_memory_adapter": True,
+            "deterministic_reload": True,
+        },
+        actual_optimizer_steps=2,
+        expected_optimizer_steps=2,
+    )
+    assert result["passed"] is True
+
+
+def test_training_acceptance_keeps_two_step_smoke_gate() -> None:
+    config, context, distributed = _valid_acceptance_inputs()
+    for report in distributed["rank_reports"]:
+        report["optimizer_steps"] = 1
+    result = _training_acceptance_report(
+        config,
+        context,
+        distributed,
+        {"device_map": "cuda:0", "loaded_device": "cuda:0"},
+        {"trainable_parameters": 10, "trainable_tensor_count": 2},
+        [1.5, 1.2],
+        {"all_finite": True, "nonzero_hook_calls": 4},
+        {"l2_norm": 0.1, "changed_parameters": 2},
+        {
+            "config": "adapter_config.json",
+            "weights": ["adapter_model.safetensors"],
+            "weight_bytes": 1024,
+        },
+        {
+            "matches_in_memory_adapter": True,
+            "deterministic_reload": True,
+        },
+        actual_optimizer_steps=2,
+        expected_optimizer_steps=2,
+    )
+    assert result["passed"] is False
+    assert "rank_0_optimizer_steps" in result["failures"]
+
+
 def test_training_acceptance_rejects_incomplete_optimizer_schedule() -> None:
     config, context, distributed = _valid_acceptance_inputs()
     result = _training_acceptance_report(
