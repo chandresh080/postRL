@@ -716,6 +716,8 @@ def test_training_acceptance_rejects_missing_gradients() -> None:
             "matches_in_memory_adapter": True,
             "deterministic_reload": True,
         },
+        actual_optimizer_steps=2,
+        expected_optimizer_steps=2,
     )
     assert result["passed"] is False
     assert "rank_1_synchronised_gradients" in result["failures"]
@@ -930,6 +932,7 @@ def test_fresh_overwrite_clears_old_training_state_but_preserves_launcher_logs(
         "environment.json",
         "hardware.json",
         "dataset_audit.json",
+        "source_fingerprint.json",
         "data_stats.json",
         "distributed.json",
         "lora_report.json",
