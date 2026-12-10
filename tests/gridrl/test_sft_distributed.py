@@ -33,6 +33,8 @@ from gridrl.training.sft import (
     SFTError,
     _resolve_torch_optimizer,
     _trainer_classes,
+    class_balanced_completion_loss,
+    inverse_frequency_class_weights,
     _training_acceptance_report,
     batch_fingerprint,
     build_training_arguments,
@@ -480,27 +482,11 @@ class FakeIdTensor:
 def test_loss_recording_separates_training_and_evaluation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FakeLoss:
-        def __init__(self, value: float) -> None:
-            self.value = value
-
-        def detach(self) -> FakeLoss:
-            return self
-
-        def float(self) -> FakeLoss:
-            return self
-
-        def item(self) -> float:
-            return self.value
+    torch = pytest.importorskip("torch")
 
     class FakeTrainer:
         def __init__(self, *args, **kwargs) -> None:
             del args, kwargs
-
-        def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
-            del model, kwargs
-            loss = FakeLoss(inputs["loss"])
-            return (loss, {}) if return_outputs else loss
 
     class FakeCallback:
         pass
@@ -510,16 +496,70 @@ def test_loss_recording_separates_training_and_evaluation(
     fake_transformers.TrainerCallback = FakeCallback
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
 
+    class FakeModel:
+        def __init__(self, training: bool) -> None:
+            self.training = training
+            self.logits = torch.nn.Parameter(torch.zeros(1, 3, 4))
+
+        def __call__(self, **kwargs):
+            assert set(kwargs) == {"input_ids", "attention_mask"}
+            return types.SimpleNamespace(logits=self.logits)
+
     LossRecordingTrainer, _ = _trainer_classes()
-    trainer = LossRecordingTrainer()
-    training_model = types.SimpleNamespace(training=True)
-    evaluation_model = types.SimpleNamespace(training=False)
+    trainer = LossRecordingTrainer(
+        feasible_loss_weight=0.75,
+        infeasible_loss_weight=1.25,
+    )
+    inputs = {
+        "input_ids": torch.tensor([[1, 2, 3]]),
+        "attention_mask": torch.tensor([[1, 1, 1]]),
+        "labels": torch.tensor([[-100, 1, 2]]),
+        "example_feasible": torch.tensor([True]),
+    }
 
-    trainer.compute_loss(training_model, {"loss": 1.25})
-    trainer.compute_loss(evaluation_model, {"loss": 0.75})
+    trainer.compute_loss(FakeModel(training=True), inputs)
+    trainer.compute_loss(FakeModel(training=False), inputs)
 
-    assert trainer.training_loss_history == [1.25]
-    assert trainer.evaluation_loss_history == [0.75]
+    assert len(trainer.training_loss_history) == 1
+    assert len(trainer.evaluation_loss_history) == 1
+    assert all(
+        torch.isfinite(torch.tensor(value))
+        for value in (
+            trainer.training_loss_history + trainer.evaluation_loss_history
+        )
+    )
+
+
+def test_inverse_frequency_class_weights_are_mean_one() -> None:
+    weights = inverse_frequency_class_weights(70, 30)
+    assert weights["feasible"] == pytest.approx(100 / 140)
+    assert weights["infeasible"] == pytest.approx(100 / 60)
+    assert (70 * weights["feasible"] + 30 * weights["infeasible"]) / 100 == pytest.approx(1.0)
+    with pytest.raises(SFTError, match="at least one feasible and one infeasible"):
+        inverse_frequency_class_weights(10, 0)
+
+
+def test_class_balanced_completion_loss_weights_examples_not_tokens() -> None:
+    torch = pytest.importorskip("torch")
+    logits = torch.zeros(2, 5, 4, requires_grad=True)
+    labels = torch.tensor([
+        [-100, 1, 2, -100, -100],
+        [-100, 1, 2, 3, 1],
+    ])
+    flags = torch.tensor([True, False])
+
+    loss = class_balanced_completion_loss(
+        logits,
+        labels,
+        flags,
+        feasible_weight=0.5,
+        infeasible_weight=1.5,
+    )
+    expected = torch.log(torch.tensor(4.0)) * (0.5 + 1.5) / 2
+    assert loss.item() == pytest.approx(expected.item())
+    loss.backward()
+    assert logits.grad is not None
+    assert torch.isfinite(logits.grad).all()
 
 def test_batch_fingerprint_distinguishes_rank_batches() -> None:
     first = batch_fingerprint({"input_ids": FakeIdTensor([[1, 2, 3]])})
