@@ -44,20 +44,29 @@ def test_find_lora_targets_rejects_missing_module() -> None:
         find_lora_targets(FakeModel(), ("q_proj", "missing_proj"))
 
 
-def test_find_latest_checkpoint_uses_numeric_suffix(tmp_path: Path) -> None:
+def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
+    tmp_path: Path,
+) -> None:
     assert find_latest_checkpoint(tmp_path) is None
-    for name in ("checkpoint-2", "checkpoint-10", "checkpoint-final", "not-a-checkpoint"):
+    for name in ("checkpoint-2", "checkpoint-10", "checkpoint-20", "checkpoint-final", "not-a-checkpoint"):
         (tmp_path / name).mkdir()
+    # Numeric suffix alone is insufficient: interrupted writes can leave an
+    # incomplete directory newer than the latest resumable checkpoint.
+    (tmp_path / "checkpoint-2" / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "checkpoint-10" / "trainer_state.json").write_text("{}", encoding="utf-8")
     assert find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-10"
 
 
 def test_resolve_resume_checkpoint_handles_supported_values(tmp_path: Path) -> None:
     assert resolve_resume_checkpoint(None, tmp_path) is None
     assert resolve_resume_checkpoint(False, tmp_path) is None
-    (tmp_path / "checkpoint-4").mkdir()
-    assert resolve_resume_checkpoint(True, tmp_path) == tmp_path / "checkpoint-4"
-    assert resolve_resume_checkpoint("auto", tmp_path) == tmp_path / "checkpoint-4"
-    explicit = tmp_path / "checkpoint-4"
+    checkpoint = tmp_path / "checkpoint-4"
+    checkpoint.mkdir()
+    (checkpoint / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "checkpoint-9").mkdir()  # newer but incomplete
+    assert resolve_resume_checkpoint(True, tmp_path) == checkpoint
+    assert resolve_resume_checkpoint("auto", tmp_path) == checkpoint
+    explicit = checkpoint
     assert resolve_resume_checkpoint(str(explicit), tmp_path) == explicit
     with pytest.raises(TrainingError, match="does not exist"):
         resolve_resume_checkpoint(str(tmp_path / "missing"), tmp_path)
