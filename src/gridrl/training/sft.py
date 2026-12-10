@@ -163,14 +163,16 @@ def compute_source_fingerprint(project_root: str | Path) -> dict[str, Any]:
     return {"sha256": digest.hexdigest(), "file_count": len(selected)}
 
 
-def _runtime_fingerprint(environment: Mapping[str, Any]) -> dict[str, Any]:
+def runtime_fingerprint(environment: Mapping[str, Any]) -> dict[str, Any]:
     """Select runtime fields that must remain identical when resuming a run."""
     packages = environment.get("packages")
     if not isinstance(packages, Mapping):
         raise SFTError("runtime package provenance is missing")
     return {
         "python_version": environment.get("python_version"),
+        "platform": environment.get("platform"),
         "cuda_version": environment.get("cuda_version"),
+        "cudnn_version": environment.get("cudnn_version"),
         "packages": dict(packages),
     }
 
@@ -228,7 +230,7 @@ def _validate_resume_provenance(
 
     saved_environment = json.loads(environment_path.read_text(encoding="utf-8"))
     if not isinstance(saved_environment, Mapping) or (
-        _runtime_fingerprint(saved_environment) != _runtime_fingerprint(environment)
+        runtime_fingerprint(saved_environment) != runtime_fingerprint(environment)
     ):
         raise SFTError(
             "checkpoint runtime environment differs from the original run; "
