@@ -21,8 +21,8 @@ experiment:
   modes:
     smoke:
       experiment:
-        dataset_config: configs/gridrl/sft_smoke.yaml
-        dataset_dir: data/gridrl/sft_smoke_dual
+        dataset_config: configs/gridrl/sft_smoke_v3.yaml
+        dataset_dir: /kaggle/working/postrl_data/dual_smoke_v3
         output_dir: /kaggle/working/postrl_artifacts/dual_smoke_v3
       training:
         num_train_epochs: 1.0
