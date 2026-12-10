@@ -70,6 +70,7 @@ class SFTTokenizedExample:
     prompt_tokens: int
     completion_tokens: int
     max_seq_length: int
+    is_feasible: bool = True
 
     def __post_init__(self) -> None:
         if not self.input_ids:
@@ -91,11 +92,12 @@ class SFTTokenizedExample:
         if not any(mask == 1 for mask in self.attention_mask):
             raise SFTDataError("attention_mask must contain at least one real token")
 
-    def to_dataset_row(self) -> dict[str, list[int]]:
+    def to_dataset_row(self) -> dict[str, Any]:
         return {
             "input_ids": list(self.input_ids),
             "attention_mask": list(self.attention_mask),
             "labels": list(self.labels),
+            "example_feasible": self.is_feasible,
         }
 
 
@@ -105,6 +107,8 @@ class SFTDataStats:
     kept: int
     filtered: int
     filtered_fraction: float
+    feasible_count: int
+    infeasible_count: int
     filter_reasons: Mapping[str, int]
     total_prompt_tokens: int
     total_completion_tokens: int
@@ -120,6 +124,8 @@ class SFTDataStats:
             "kept": self.kept,
             "filtered": self.filtered,
             "filtered_fraction": self.filtered_fraction,
+            "feasible_count": self.feasible_count,
+            "infeasible_count": self.infeasible_count,
             "filter_reasons": dict(self.filter_reasons),
             "total_prompt_tokens": self.total_prompt_tokens,
             "total_completion_tokens": self.total_completion_tokens,
@@ -271,6 +277,7 @@ def format_sft_example(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         max_seq_length=data.max_seq_length,
+        is_feasible=bool(record.reference.feasible),
     )
 
 
@@ -401,6 +408,8 @@ def prepare_sft_examples(
         kept=len(examples),
         filtered=len(filtered),
         filtered_fraction=filtered_fraction,
+        feasible_count=sum(1 for example in examples if example.is_feasible),
+        infeasible_count=sum(1 for example in examples if not example.is_feasible),
         filter_reasons=dict(sorted(reasons.items())),
         total_prompt_tokens=sum(prompt_lengths),
         total_completion_tokens=sum(completion_lengths),
@@ -457,8 +466,15 @@ class SFTDataCollator:
         self.pad_token_id = int(pad_token_id)
         self.pad_to_multiple_of = pad_to_multiple_of
 
-    def __call__(self, features: Sequence[Mapping[str, Sequence[int]]]) -> dict[str, Any]:
+    def __call__(self, features: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         import torch  # local import keeps CPU-only imports light
 
         batch = _pad_batch(features, self.pad_token_id, self.pad_to_multiple_of)
-        return {key: torch.tensor(value, dtype=torch.long) for key, value in batch.items()}
+        tensors = {key: torch.tensor(value, dtype=torch.long) for key, value in batch.items()}
+        if any("example_feasible" not in feature for feature in features):
+            raise SFTDataError("every SFT row must carry its feasibility class")
+        tensors["example_feasible"] = torch.tensor(
+            [bool(feature["example_feasible"]) for feature in features],
+            dtype=torch.bool,
+        )
+        return tensors
