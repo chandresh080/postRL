@@ -1037,8 +1037,50 @@ def reload_adapter_check(
     }
 
 
-def _checkpoint_state_is_resumable(checkpoint: Path, expected_step: int) -> bool:
-    """Validate the saved Trainer state before automatic checkpoint selection."""
+def _checkpoint_has_resume_state(
+    checkpoint: Path,
+    expected_world_size: int,
+) -> bool:
+    """Check that model, optimizer, scheduler and rank RNG states are present."""
+    optimizer_files = ("optimizer.pt", "optimizer.bin")
+    adapter_weight_files = ("adapter_model.safetensors", "adapter_model.bin")
+    required = (
+        checkpoint / "trainer_state.json",
+        checkpoint / "scheduler.pt",
+        checkpoint / "adapter_config.json",
+    )
+    if not all(path.is_file() and path.stat().st_size > 0 for path in required):
+        return False
+    if not any(
+        (checkpoint / name).is_file() and (checkpoint / name).stat().st_size > 0
+        for name in optimizer_files
+    ):
+        return False
+    if not any(
+        (checkpoint / name).is_file() and (checkpoint / name).stat().st_size > 0
+        for name in adapter_weight_files
+    ):
+        return False
+
+    rng_names = (
+        ("rng_state.pth",)
+        if expected_world_size == 1
+        else tuple(f"rng_state_{rank}.pth" for rank in range(expected_world_size))
+    )
+    return all(
+        (checkpoint / name).is_file() and (checkpoint / name).stat().st_size > 0
+        for name in rng_names
+    )
+
+
+def _checkpoint_state_is_resumable(
+    checkpoint: Path,
+    expected_step: int,
+    expected_world_size: int,
+) -> bool:
+    """Validate Trainer state and every required checkpoint component."""
+    if not _checkpoint_has_resume_state(checkpoint, expected_world_size):
+        return False
     try:
         state = json.loads(
             (checkpoint / "trainer_state.json").read_text(encoding="utf-8")
@@ -1059,7 +1101,11 @@ def _checkpoint_state_is_resumable(checkpoint: Path, expected_step: int) -> bool
     )
 
 
-def find_latest_checkpoint(parent: str | Path) -> Path | None:
+def find_latest_checkpoint(
+    parent: str | Path,
+    *,
+    expected_world_size: int = 1,
+) -> Path | None:
     """Return the newest checkpoint whose Trainer state is safely resumable.
 
     A process can be interrupted while a checkpoint directory is being written,
@@ -1078,7 +1124,7 @@ def find_latest_checkpoint(parent: str | Path) -> Path | None:
         if not suffix.isdigit():
             continue
         step = int(suffix)
-        if _checkpoint_state_is_resumable(child, step):
+        if _checkpoint_state_is_resumable(child, step, expected_world_size):
             candidates.append((step, child))
     if not candidates:
         return None
@@ -1088,11 +1134,16 @@ def find_latest_checkpoint(parent: str | Path) -> Path | None:
 def resolve_resume_checkpoint(
     value: str | bool | None,
     checkpoint_root: str | Path,
+    *,
+    expected_world_size: int = 1,
 ) -> Path | None:
     if value is None or value is False:
         return None
     if value is True or (isinstance(value, str) and value.strip().lower() == "auto"):
-        return find_latest_checkpoint(checkpoint_root)
+        return find_latest_checkpoint(
+            checkpoint_root,
+            expected_world_size=expected_world_size,
+        )
     if isinstance(value, str):
         path = Path(value)
         if not path.exists():
