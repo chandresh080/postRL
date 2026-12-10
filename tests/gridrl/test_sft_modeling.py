@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,34 @@ def test_find_lora_targets_rejects_missing_module() -> None:
         find_lora_targets(FakeModel(), ("q_proj", "missing_proj"))
 
 
+def _write_resumable_checkpoint(
+    checkpoint: Path,
+    *,
+    global_step: int,
+    max_steps: int,
+    world_size: int = 1,
+) -> None:
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    (checkpoint / "trainer_state.json").write_text(
+        json.dumps({"global_step": global_step, "max_steps": max_steps}),
+        encoding="utf-8",
+    )
+    for name in (
+        "optimizer.pt",
+        "scheduler.pt",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+    ):
+        (checkpoint / name).write_bytes(b"state")
+    rng_names = (
+        ("rng_state.pth",)
+        if world_size == 1
+        else tuple(f"rng_state_{rank}.pth" for rank in range(world_size))
+    )
+    for name in rng_names:
+        (checkpoint / name).write_bytes(b"rng")
+
+
 def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
     tmp_path: Path,
 ) -> None:
@@ -58,33 +87,51 @@ def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
         "not-a-checkpoint",
     ):
         (tmp_path / name).mkdir()
-    # Numeric suffix alone is insufficient: interrupted writes can leave an
-    # incomplete directory newer than the latest resumable checkpoint.
-    (tmp_path / "checkpoint-2" / "trainer_state.json").write_text(
-        '{"global_step": 2, "max_steps": 20}', encoding="utf-8"
+    # Complete files are required in addition to a matching Trainer state.
+    _write_resumable_checkpoint(
+        tmp_path / "checkpoint-2", global_step=2, max_steps=20
     )
-    (tmp_path / "checkpoint-10" / "trainer_state.json").write_text(
-        '{"global_step": 10, "max_steps": 20}', encoding="utf-8"
+    _write_resumable_checkpoint(
+        tmp_path / "checkpoint-10", global_step=10, max_steps=20
     )
-    # Newer directories that are mismatched or already complete are not
-    # valid automatic-resume targets.
-    (tmp_path / "checkpoint-15" / "trainer_state.json").write_text(
-        '{"global_step": 14, "max_steps": 20}', encoding="utf-8"
+    # Newer directories with a mismatched step or completed schedule are invalid.
+    _write_resumable_checkpoint(
+        tmp_path / "checkpoint-15", global_step=14, max_steps=20
     )
-    (tmp_path / "checkpoint-18" / "trainer_state.json").write_text(
-        '{"global_step": 18, "max_steps": 18}', encoding="utf-8"
+    _write_resumable_checkpoint(
+        tmp_path / "checkpoint-18", global_step=18, max_steps=18
     )
     assert find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-10"
+
+
+def test_find_latest_checkpoint_requires_optimizer_and_scheduler_state(
+    tmp_path: Path,
+) -> None:
+    checkpoint = tmp_path / "checkpoint-3"
+    _write_resumable_checkpoint(checkpoint, global_step=3, max_steps=10)
+    (checkpoint / "optimizer.pt").unlink()
+    assert find_latest_checkpoint(tmp_path) is None
+
+
+def test_find_latest_checkpoint_requires_rng_state_for_every_ddp_rank(
+    tmp_path: Path,
+) -> None:
+    checkpoint = tmp_path / "checkpoint-3"
+    _write_resumable_checkpoint(
+        checkpoint, global_step=3, max_steps=10, world_size=2
+    )
+    (checkpoint / "rng_state_1.pth").unlink()
+    assert find_latest_checkpoint(tmp_path, expected_world_size=2) is None
+
+    (checkpoint / "rng_state_1.pth").write_bytes(b"rng")
+    assert find_latest_checkpoint(tmp_path, expected_world_size=2) == checkpoint
 
 
 def test_resolve_resume_checkpoint_handles_supported_values(tmp_path: Path) -> None:
     assert resolve_resume_checkpoint(None, tmp_path) is None
     assert resolve_resume_checkpoint(False, tmp_path) is None
     checkpoint = tmp_path / "checkpoint-4"
-    checkpoint.mkdir()
-    (checkpoint / "trainer_state.json").write_text(
-        '{"global_step": 4, "max_steps": 10}', encoding="utf-8"
-    )
+    _write_resumable_checkpoint(checkpoint, global_step=4, max_steps=10)
     (tmp_path / "checkpoint-9").mkdir()  # newer but incomplete
     assert resolve_resume_checkpoint(True, tmp_path) == checkpoint
     assert resolve_resume_checkpoint("auto", tmp_path) == checkpoint
