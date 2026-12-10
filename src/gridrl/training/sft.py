@@ -898,6 +898,20 @@ def _distributed_audit_callback() -> Any:
             ranks = gather_checksums(final)
             self.rank_report["final_parameter_checksum"] = final
             self.rank_report["final_parameter_checksums_match"] = checksums_match(ranks)
+            final_step = int(getattr(state, "global_step", 0))
+            if (
+                not self.parameter_checksums
+                or self.parameter_checksums[-1].get("global_step") != final_step
+            ):
+                self.parameter_checksums.append(
+                    {
+                        "global_step": final_step,
+                        "parameters": final,
+                        "rank_checksums": ranks,
+                        "synchronised": checksums_match(ranks),
+                        "final_step": True,
+                    }
+                )
             if torch.cuda.is_available():
                 self.rank_report["peak_allocated_bytes"] = int(
                     torch.cuda.max_memory_allocated(self.context.local_rank)
