@@ -30,6 +30,8 @@ from gridrl.training.modeling import (
     preflight,
 )
 from gridrl.training.sft import (
+    SFTError,
+    _resolve_torch_optimizer,
     _trainer_classes,
     _training_acceptance_report,
     batch_fingerprint,
@@ -645,6 +647,37 @@ def test_training_acceptance_rejects_missing_gradients() -> None:
     )
     assert result["passed"] is False
     assert "rank_1_synchronised_gradients" in result["failures"]
+
+
+# --- Optimizer wrapper compatibility ---
+
+
+def test_resolve_torch_optimizer_unwraps_accelerate_wrappers() -> None:
+    class FakeTorchOptimizer:
+        def register_step_pre_hook(self, hook):
+            self.hook = hook
+            return object()
+
+    class FakeAcceleratedOptimizer:
+        def __init__(self, optimizer):
+            self.optimizer = optimizer
+
+        # Simulate Accelerate's delegated attribute lookup.
+        def __getattr__(self, name):
+            return getattr(self.optimizer, name)
+
+    base_optimizer = FakeTorchOptimizer()
+    wrapped = FakeAcceleratedOptimizer(FakeAcceleratedOptimizer(base_optimizer))
+
+    assert _resolve_torch_optimizer(wrapped) is base_optimizer
+
+
+def test_resolve_torch_optimizer_rejects_unknown_wrapper() -> None:
+    class UnsupportedOptimizer:
+        pass
+
+    with pytest.raises(SFTError, match="underlying torch.optim.Optimizer"):
+        _resolve_torch_optimizer(UnsupportedOptimizer())
 
 
 # --- Torchrun command construction ---
