@@ -6,7 +6,7 @@ and excludes generated datasets, results, credentials, model weights and caches.
 Example::
 
     python scripts/gridrl/package_source.py \
-        --output dist/voltrl_phase3_source.zip
+        --output dist/postrl_phase3_source_v3.zip
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def _zip_info(name: str) -> zipfile.ZipInfo:
 
 def build_archive(
     root: str | Path = REPO_ROOT,
-    output: str | Path = "dist/voltrl_phase3_source.zip",
+    output: str | Path = "dist/postrl_phase3_source_v3.zip",
 ) -> dict[str, object]:
     root = Path(root)
     output = Path(output)
@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(REPO_ROOT))
     parser.add_argument(
-        "--output", default=str(REPO_ROOT / "dist" / "voltrl_phase3_source.zip")
+        "--output", default=str(REPO_ROOT / "dist" / "postrl_phase3_source_v3.zip")
     )
     args = parser.parse_args(argv)
     result = build_archive(args.root, args.output)
