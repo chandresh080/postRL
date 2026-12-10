@@ -19,8 +19,11 @@ from gridrl.evaluation.sft_evaluation import (
     file_sha256,
     load_summary,
     run_comparison,
+    run_evaluation,
     summarise_split,
 )
+from gridrl.training.sft import compute_source_fingerprint, runtime_fingerprint
+from gridrl.training.modeling import collect_environment
 
 
 def make_example(
@@ -137,6 +140,62 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
         "num_beams": 1,
         "max_new_tokens": 192,
     }
+
+
+def test_run_evaluation_rejects_adapter_from_different_source(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (adapter / "adapter_metadata.json").write_text(
+        json.dumps({
+            "model": {
+                "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+                "resolved_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+            },
+            "source_fingerprint": {"sha256": "old-source", "file_count": 10},
+            "runtime_fingerprint": {},
+        }),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(EvaluationError, match="source fingerprint differs"):
+        run_evaluation(
+            "configs/gridrl/sft_dual_t4_v3.yaml",
+            model_label="sft",
+            mode="smoke",
+            adapter_dir=adapter,
+        )
+
+
+def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    current_source = compute_source_fingerprint(Path.cwd())
+    runtime = runtime_fingerprint(collect_environment())
+    changed_runtime = {
+        **runtime,
+        "packages": {**runtime["packages"], "transformers": "0.0.invalid"},
+    }
+    (adapter / "adapter_metadata.json").write_text(
+        json.dumps({
+            "model": {
+                "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+                "resolved_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+            },
+            "source_fingerprint": current_source,
+            "runtime_fingerprint": changed_runtime,
+        }),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(EvaluationError, match="runtime fingerprint differs"):
+        run_evaluation(
+            "configs/gridrl/sft_dual_t4_v3.yaml",
+            model_label="sft",
+            mode="smoke",
+            adapter_dir=adapter,
+        )
 
 
 def test_parseable_prose_is_not_counted_as_clean_json(task_factory, responses) -> None:
