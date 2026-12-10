@@ -210,10 +210,17 @@ def _validate_resume_provenance(
     expected_world_size = (
         config.distributed.world_size if config.distributed.enabled else 1
     )
-    if not _checkpoint_has_resume_state(checkpoint_path, expected_world_size):
+    if not _checkpoint_has_resume_state(
+        checkpoint_path,
+        expected_world_size,
+        require_scaler=config.training.fp16,
+    ):
+        required_state = (
+            "adapter config/weights, optimizer, scheduler, Trainer state, "
+            "per-rank RNG, and FP16 scaler state when FP16 is enabled"
+        )
         raise SFTError(
-            "resume checkpoint is incomplete: expected adapter config/weights, "
-            "optimizer, scheduler, Trainer state and RNG state for every rank"
+            "resume checkpoint is incomplete: expected " + required_state
         )
 
     suffix = checkpoint_path.name.removeprefix("checkpoint-")
@@ -1349,6 +1356,7 @@ def run_sft(
         expected_world_size=(
             config.distributed.world_size if config.distributed.enabled else 1
         ),
+        require_scaler=config.training.fp16,
     )
     if resume_requested and resume is None:
         raise SFTError(
