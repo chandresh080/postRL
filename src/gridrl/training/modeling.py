@@ -1051,6 +1051,14 @@ def _checkpoint_has_resume_state(
     )
     if not all(path.is_file() and path.stat().st_size > 0 for path in required):
         return False
+    try:
+        adapter_config = json.loads(
+            (checkpoint / "adapter_config.json").read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(adapter_config, dict):
+        return False
     if not any(
         (checkpoint / name).is_file() and (checkpoint / name).stat().st_size > 0
         for name in optimizer_files
