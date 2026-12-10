@@ -916,12 +916,12 @@ def _resume_fixture(tmp_path: Path):
         "optimizer.pt",
         "scheduler.pt",
         "scaler.pt",
-        "adapter_config.json",
         "adapter_model.safetensors",
         "rng_state_0.pth",
         "rng_state_1.pth",
     ):
         (checkpoint / name).write_bytes(b"checkpoint-state")
+    (checkpoint / "adapter_config.json").write_text("{}", encoding="utf-8")
     output.mkdir(parents=True, exist_ok=True)
     (output / "config.json").write_text(
         json.dumps(config.to_dict()), encoding="utf-8"
