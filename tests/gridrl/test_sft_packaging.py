@@ -44,6 +44,9 @@ def test_source_archive_is_deterministic_and_complete(tmp_path: Path) -> None:
     assert "src/gridrl/evaluation/sft_evaluation.py" in names
     assert "configs/gridrl/sft_experiment.yaml" in names
     assert "configs/gridrl/sft_dual_t4.yaml" in names
+    assert "configs/gridrl/sft_dual_t4_v3.yaml" in names
+    assert "configs/gridrl/sft_v3.yaml" in names
+    assert "configs/gridrl/sft_smoke_v3.yaml" in names
     assert "configs/gridrl/sft.yaml" in names
     assert "configs/gridrl/sft_smoke.yaml" in names
     assert "notebooks/kaggle/postrl-v3.ipynb" in names
@@ -79,7 +82,12 @@ def test_notebook_has_required_cells() -> None:
         "run_evaluation",
         "launch_distributed_sft",
         "run_comparison",
-        "sft_dual_t4.yaml",
+        "sft_dual_t4_v3.yaml",
+        "sft_smoke_v3.yaml",
+        "sft_v3.yaml",
+        "expected_weights",
+        "SMOKE_DATASET_DIR",
+        "FULL_DATASET_DIR",
         "RUN_FULL",
         "assert_two_rank_run",
         "FULL_RESUME_FROM_CHECKPOINT",
