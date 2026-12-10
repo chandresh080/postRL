@@ -31,6 +31,7 @@ from gridrl.training.modeling import (
 )
 from gridrl.training.sft import (
     SFTError,
+    _append_final_parameter_event,
     _clear_fresh_training_state,
     _resolve_torch_optimizer,
     _trainer_classes,
@@ -637,6 +638,44 @@ def _valid_acceptance_inputs():
         local_world_size=2,
     )
     return config, context, distributed
+
+
+def test_final_parameter_event_is_added_when_resume_step_misses_checksum_interval() -> None:
+    periodic_events = [
+        {
+            "global_step": 490,
+            "parameters": {"sha256": "step-490"},
+            "rank_checksums": [{"sha256": "step-490"}, {"sha256": "step-490"}],
+            "synchronised": True,
+        }
+    ]
+    final = {"sha256": "step-491"}
+    ranks = [{"sha256": "step-491"}, {"sha256": "step-491"}]
+
+    _append_final_parameter_event(periodic_events, final, ranks, 491)
+
+    assert len(periodic_events) == 2
+    assert periodic_events[-1]["global_step"] == 491
+    assert periodic_events[-1]["parameters"] == final
+    assert periodic_events[-1]["synchronised"] is True
+    assert periodic_events[-1]["final_step"] is True
+
+
+def test_final_parameter_event_does_not_duplicate_periodic_final_step() -> None:
+    final = {"sha256": "step-500"}
+    ranks = [{"sha256": "step-500"}, {"sha256": "step-500"}]
+    events = [
+        {
+            "global_step": 500,
+            "parameters": final,
+            "rank_checksums": ranks,
+            "synchronised": True,
+        }
+    ]
+
+    _append_final_parameter_event(events, final, ranks, 500)
+
+    assert len(events) == 1
 
 
 def test_training_acceptance_requires_every_ddp_gate() -> None:
