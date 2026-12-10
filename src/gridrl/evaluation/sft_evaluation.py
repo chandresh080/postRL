@@ -856,6 +856,98 @@ def load_summary(directory: str | Path, split: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _verified_evaluation_summaries(
+    directory: str | Path,
+    *,
+    expected_label: str,
+    splits: tuple[str, ...],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load evaluation results only after verifying metadata and file contents."""
+    root = Path(directory)
+    metadata_path = root / "evaluation_meta.json"
+    if not metadata_path.is_file():
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata is missing: {metadata_path}"
+        )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("evaluation_schema_version") != 2
+        or metadata.get("model_label") != expected_label
+    ):
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata is missing or uses an unsupported schema"
+        )
+    available_splits = metadata.get("splits")
+    artifacts = metadata.get("evaluation_artifacts")
+    if (
+        not isinstance(available_splits, list)
+        or not isinstance(artifacts, dict)
+        or not set(splits).issubset(available_splits)
+    ):
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata does not cover requested splits {splits}"
+        )
+
+    adapter_dir = metadata.get("adapter_dir")
+    adapter_digest = metadata.get("adapter_sha256")
+    if adapter_dir is None:
+        if adapter_digest is not None:
+            raise EvaluationError(
+                f"{expected_label} base evaluation unexpectedly records an adapter digest"
+            )
+    else:
+        current_adapter = Path(adapter_dir)
+        if not current_adapter.is_dir() or directory_sha256(current_adapter) != adapter_digest:
+            raise EvaluationError(
+                f"{expected_label} evaluation adapter contents no longer match its metadata"
+            )
+
+    summaries: dict[str, Any] = {}
+    for split in splits:
+        rows_path = root / f"{split}.jsonl"
+        summary_path = root / f"{split}_summary.json"
+        record = artifacts.get(split)
+        if not rows_path.is_file() or not summary_path.is_file() or not isinstance(record, dict):
+            raise EvaluationError(
+                f"{expected_label}/{split} evaluation artifacts are incomplete"
+            )
+        if (
+            record.get("rows_sha256") != file_sha256(rows_path)
+            or record.get("summary_sha256") != file_sha256(summary_path)
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} evaluation artifacts changed after creation"
+            )
+
+        summary = load_summary(root, split)
+        if (
+            summary.get("model_label") != expected_label
+            or summary.get("split") != split
+            or summary.get("dataset_manifest_sha256")
+            != metadata.get("dataset_manifest_sha256")
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} summary does not match its evaluation metadata"
+            )
+        with rows_path.open("r", encoding="utf-8") as handle:
+            rows = [json.loads(line) for line in handle if line.strip()]
+        task_ids = summary.get("task_ids")
+        observed_task_ids = [row.get("task_id") for row in rows]
+        if (
+            not isinstance(task_ids, list)
+            or not task_ids
+            or summary.get("count") != len(rows)
+            or task_ids != observed_task_ids
+            or any(row.get("split") != split for row in rows)
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} rows do not match the ordered summary task set"
+            )
+        summaries[split] = summary
+    return metadata, summaries
+
+
 def run_comparison(
     base_directory: str | Path,
     sft_directory: str | Path,
@@ -864,35 +956,35 @@ def run_comparison(
     splits: tuple[str, ...] = ("test", "ood_test"),
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Build a base-vs-SFT comparison after checking task/model provenance."""
-    base_meta_path = Path(base_directory) / "evaluation_meta.json"
-    sft_meta_path = Path(sft_directory) / "evaluation_meta.json"
-    if base_meta_path.exists() != sft_meta_path.exists():
-        raise EvaluationError("base and SFT evaluation metadata must both be present")
-    if base_meta_path.exists():
-        base_meta = json.loads(base_meta_path.read_text(encoding="utf-8"))
-        sft_meta = json.loads(sft_meta_path.read_text(encoding="utf-8"))
-        base_model = base_meta.get("model") or {}
-        sft_model = sft_meta.get("model") or {}
-        base_revision = base_model.get("resolved_revision")
-        sft_revision = sft_model.get("resolved_revision")
-        if (
-            not isinstance(base_revision, str)
-            or not base_revision
-            or base_revision != sft_revision
-            or base_model.get("model_id") != sft_model.get("model_id")
-        ):
-            raise EvaluationError(
-                "base and SFT evaluations do not use the same immutable base-model revision"
-            )
-        if (
-            not base_meta.get("dataset_manifest_sha256")
-            or base_meta.get("dataset_manifest_sha256")
-            != sft_meta.get("dataset_manifest_sha256")
-        ):
-            raise EvaluationError(
-                "base and SFT evaluations do not use the same dataset manifest"
-            )
+    """Build a base-vs-SFT comparison after verifying the exact source artifacts."""
+    base_meta, base_summaries = _verified_evaluation_summaries(
+        base_directory, expected_label="base", splits=splits
+    )
+    sft_meta, sft_summaries = _verified_evaluation_summaries(
+        sft_directory, expected_label="sft", splits=splits
+    )
+
+    base_model = base_meta.get("model") or {}
+    sft_model = sft_meta.get("model") or {}
+    base_revision = base_model.get("resolved_revision")
+    sft_revision = sft_model.get("resolved_revision")
+    if (
+        not isinstance(base_revision, str)
+        or not base_revision
+        or base_revision != sft_revision
+        or base_model.get("model_id") != sft_model.get("model_id")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same immutable base-model revision"
+        )
+    if (
+        not base_meta.get("dataset_manifest_sha256")
+        or base_meta.get("dataset_manifest_sha256")
+        != sft_meta.get("dataset_manifest_sha256")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same dataset manifest"
+        )
 
     comparison: dict[str, Any] = {
         "splits": {},
@@ -900,8 +992,10 @@ def run_comparison(
         "sft_directory": str(sft_directory),
     }
     for split in splits:
-        base = load_summary(base_directory, split)
-        sft = load_summary(sft_directory, split)
-        comparison["splits"][split] = compare_summaries(base, sft, split=split)
+        comparison["splits"][split] = compare_summaries(
+            base_summaries[split],
+            sft_summaries[split],
+            split=split,
+        )
     _write_json(Path(output_path), comparison, overwrite=overwrite)
     return comparison
