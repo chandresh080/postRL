@@ -694,6 +694,9 @@ def run_evaluation(
         if project_root is not None
         else Path(config_path).resolve().parents[2]
     )
+    environment = collect_environment()
+    source_fingerprint = compute_source_fingerprint(root)
+    runtime_provenance = runtime_fingerprint(environment)
     _, configured_dataset, configured_output = config.resolve_paths(root)
     dataset_path = (
         Path(dataset_dir) if dataset_dir is not None else configured_dataset
@@ -726,6 +729,14 @@ def run_evaluation(
             raise EvaluationError(
                 "adapter model provenance is missing or does not match the configured base model"
             )
+        if adapter_metadata.get("source_fingerprint") != source_fingerprint:
+            raise EvaluationError(
+                "adapter source fingerprint differs from the current training/evaluation source"
+            )
+        if adapter_metadata.get("runtime_fingerprint") != runtime_provenance:
+            raise EvaluationError(
+                "adapter runtime fingerprint differs from the current Python/CUDA/package environment"
+            )
         model_spec = replace(config.model, revision=saved_revision)
     else:
         adapter_path = None
@@ -751,9 +762,6 @@ def run_evaluation(
         require_single_gpu=False,
         gpu_index=gpu_index,
     )
-    environment = collect_environment()
-    source_fingerprint = compute_source_fingerprint(root)
-    runtime_provenance = runtime_fingerprint(environment)
     directory.mkdir(parents=True, exist_ok=True)
     vram: dict[str, Any] = {}
     model = None
