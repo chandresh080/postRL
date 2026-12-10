@@ -266,6 +266,20 @@ def _write_comparison_evaluation(
     directory.mkdir()
     manifest_hash = "synthetic-dataset-manifest"
     artifacts = {}
+    source_root = directory.parent / "source_root"
+    for folder in ("src/gridrl", "scripts/gridrl", "configs/gridrl"):
+        (source_root / folder).mkdir(parents=True, exist_ok=True)
+    (source_root / "src/gridrl/train.py").write_text(
+        "VALUE = 1\\n", encoding="utf-8"
+    )
+    (source_root / "scripts/gridrl/train.py").write_text(
+        "main()\\n", encoding="utf-8"
+    )
+    (source_root / "configs/gridrl/sft.yaml").write_text(
+        "seed: 1\\n", encoding="utf-8"
+    )
+    source_provenance = compute_source_fingerprint(source_root)
+    runtime_provenance = runtime_fingerprint(collect_environment())
     task_rows = [item.to_dict() for item in mixed_results]
     for split in ("test", "ood_test"):
         rows = [dict(row, split=split) for row in task_rows]
@@ -296,14 +310,9 @@ def _write_comparison_evaluation(
             "resolved_revision": "a" * 40,
         },
         "dataset_manifest_sha256": manifest_hash,
-        "source_fingerprint": {"sha256": "same-source", "file_count": 10},
-        "runtime_fingerprint": {
-            "python_version": "3.11.18",
-            "platform": "test-platform",
-            "cuda_version": "13.0",
-            "cudnn_version": "test-cudnn",
-            "packages": {"torch": "2.11.0+cu130"},
-        },
+        "source_fingerprint": source_provenance,
+        "runtime_fingerprint": runtime_provenance,
+        "project_root": str(source_root),
         "adapter_dir": None,
         "adapter_sha256": None,
         "splits": ["test", "ood_test"],
@@ -348,6 +357,28 @@ def test_run_comparison_rejects_modified_evaluation_artifacts(
         handle.write(" ")
 
     with pytest.raises(EvaluationError, match="artifacts changed"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_rejects_changed_source_tree(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    source_file = tmp_path / "source_root" / "src/gridrl/train.py"
+    source_file.write_text("VALUE = 2\\n", encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="current source tree/runtime"):
         run_comparison(
             base_dir,
             sft_dir,
