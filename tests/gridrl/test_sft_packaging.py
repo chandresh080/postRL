@@ -11,7 +11,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_SCRIPT = REPO_ROOT / "scripts" / "gridrl" / "package_source.py"
-NOTEBOOK = REPO_ROOT / "notebooks" / "kaggle" / "voltrl_phase3_sft.ipynb"
+NOTEBOOK = REPO_ROOT / "notebooks" / "kaggle" / "postrl-v3.ipynb"
 
 
 def load_package_module():
@@ -45,7 +45,7 @@ def test_source_archive_is_deterministic_and_complete(tmp_path: Path) -> None:
     assert "configs/gridrl/sft_dual_t4.yaml" in names
     assert "configs/gridrl/sft.yaml" in names
     assert "configs/gridrl/sft_smoke.yaml" in names
-    assert "notebooks/kaggle/voltrl_phase3_sft.ipynb" in names
+    assert "notebooks/kaggle/postrl-v3.ipynb" in names
     assert "requirements-gridrl-sft.txt" in names
     assert not any("__pycache__" in name for name in names)
     assert not any(name.startswith("data/") for name in names)
@@ -83,11 +83,22 @@ def test_notebook_has_required_cells() -> None:
         "assert_two_rank_run",
         "FULL_RESUME_FROM_CHECKPOINT",
         "OVERWRITE_EVALUATIONS",
+        "postrl_phase3_source_v3.zip",
+        "dual_smoke_v3",
+        "dual_full_v3",
+        "class_balanced_per_example_completion_ce",
+        "postrl_full_evaluation_report_v3.json",
+        "RESET_DATASETS",
     ):
         assert required in code_text
 
-    # The smoke launch must precede the optional full launch.
+    # The smoke launch must precede the optional full launch. The v3 notebook
+    # must not patch source/configuration at runtime (the old v2 notebook did).
     assert code_text.index('mode="smoke"') < code_text.index('mode="full"')
+    assert "sft_path.write_text" not in code_text
+    assert "CONFIG_PATH.write_text" not in code_text
+    assert "postrl-v2.ipynb" not in code_text
+    assert sum("launch_distributed_sft(" in "".join(cell["source"]) for cell in notebook["cells"]) == 2
     assert "ThreadPoolExecutor" not in code_text
     assert all(cell["cell_type"] in {"markdown", "code"} for cell in notebook["cells"])
 
