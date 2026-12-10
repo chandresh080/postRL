@@ -334,7 +334,71 @@ def summarise_split(
     prompt_tokens = [float(item.prompt_tokens) for item in results]
     correctness_counts = Counter(item.correctness for item in results)
 
-    return {
+
+    by_family: dict[str, Any] = {}
+    for family in sorted({item.family for item in results}):
+        members = [item for item in results if item.family == family]
+        family_feasible = [item for item in members if item.task_feasible]
+        family_infeasible = [item for item in members if not item.task_feasible]
+        family_false_feasible = sum(
+            item.predicted_feasible is True for item in family_infeasible
+        )
+        family_false_infeasible = sum(
+            item.predicted_feasible is False for item in family_feasible
+        )
+        family_valid = sum(
+            (
+                item.task_feasible
+                and item.predicted_feasible is True
+                and item.allocation_valid
+            )
+            or (
+                not item.task_feasible
+                and item.predicted_feasible is False
+                and item.reason_matches is True
+            )
+            for item in members
+        )
+        family_correct = sum(
+            item.predicted_feasible is item.task_feasible for item in members
+        )
+        family_reason_matches = sum(
+            item.reason_matches is True for item in family_infeasible
+        )
+        family_errors = Counter(
+            error for item in members for error in item.error_categories
+        )
+        by_family[family] = {
+            "count": len(members),
+            "feasible_task_count": len(family_feasible),
+            "infeasible_task_count": len(family_infeasible),
+            "task_valid_response_count": family_valid,
+            "task_valid_response_rate": family_valid / len(members),
+            "allocation_valid_rate": (
+                sum(item.allocation_valid for item in members) / len(members)
+            ),
+            "feasibility_accuracy": family_correct / len(members),
+            "false_feasible_claim_count": family_false_feasible,
+            "false_feasible_claim_rate": (
+                family_false_feasible / len(family_infeasible)
+                if family_infeasible else None
+            ),
+            "false_infeasible_claim_count": family_false_infeasible,
+            "false_infeasible_claim_rate": (
+                family_false_infeasible / len(family_feasible)
+                if family_feasible else None
+            ),
+            "infeasibility_reason_accuracy": (
+                family_reason_matches / len(family_infeasible)
+                if family_infeasible else None
+            ),
+            "correctness_counts": dict(sorted(Counter(
+                item.correctness for item in members
+            ).items())),
+            "error_category_counts": dict(sorted(family_errors.items())),
+        }
+
+    summary = {
         "model_label": model_label,
         "split": split,
         "dataset_manifest_sha256": dataset_manifest_sha256,
@@ -409,6 +473,8 @@ def summarise_split(
             "max_new_tokens": max_new_tokens,
         },
     }
+    summary["by_family"] = by_family
+    return summary
 
 
 def compare_summaries(
@@ -455,6 +521,51 @@ def compare_summaries(
             "sft": sft_value,
             "delta": delta,
         }
+    base_families = base.get("by_family", {})
+    sft_families = sft.get("by_family", {})
+    if base_families or sft_families:
+        if set(base_families) != set(sft_families):
+            raise EvaluationError(
+                f"base and SFT family breakdowns differ for {split!r}"
+            )
+        comparison["by_family"] = {}
+        family_rate_keys = (
+            "task_valid_response_rate",
+            "allocation_valid_rate",
+            "feasibility_accuracy",
+            "false_feasible_claim_rate",
+            "false_infeasible_claim_rate",
+            "infeasibility_reason_accuracy",
+        )
+        for family in sorted(base_families):
+            base_family = base_families[family]
+            sft_family = sft_families[family]
+            if base_family.get("count") != sft_family.get("count"):
+                raise EvaluationError(
+                    f"base and SFT counts differ for family {family!r} in {split!r}"
+                )
+            family_payload: dict[str, Any] = {
+                "count": base_family["count"],
+                "feasible_task_count": base_family["feasible_task_count"],
+                "infeasible_task_count": base_family["infeasible_task_count"],
+                "rates": {},
+            }
+            for key in family_rate_keys:
+                base_value = base_family.get(key)
+                sft_value = sft_family.get(key)
+                delta = (
+                    sft_value - base_value
+                    if isinstance(base_value, (int, float))
+                    and isinstance(sft_value, (int, float))
+                    else None
+                )
+                family_payload["rates"][key] = {
+                    "base": base_value,
+                    "sft": sft_value,
+                    "delta": delta,
+                }
+            comparison["by_family"][family] = family_payload
+
     for key in ("mean", "median", "within_tolerance_fraction", "eligible_count"):
         base_value = base["optimality"].get(key)
         sft_value = sft["optimality"].get(key)
