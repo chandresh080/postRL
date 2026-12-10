@@ -422,6 +422,35 @@ def _trainer_classes() -> tuple[Any, Any]:
     return LossRecordingTrainer, GradientAuditCallback
 
 
+def _resolve_torch_optimizer(optimizer: Any) -> Any:
+    """Unwrap Accelerate optimizer wrappers to reach the real PyTorch optimizer.
+
+    Accelerate's AcceleratedOptimizer delegates many attributes to its wrapped
+    optimizer, but calling register_step_pre_hook through the wrapper binds the
+    PyTorch Optimizer implementation to the wrapper itself.  The hook registry
+    lives on the underlying torch.optim.Optimizer, so unwrap wrappers first.
+    """
+    original = optimizer
+    seen: set[int] = set()
+
+    while optimizer is not None and id(optimizer) not in seen:
+        seen.add(id(optimizer))
+        wrapped = getattr(optimizer, "optimizer", None)
+        if wrapped is None or wrapped is optimizer:
+            break
+        optimizer = wrapped
+
+    register_hook = getattr(optimizer, "register_step_pre_hook", None)
+    if callable(register_hook):
+        return optimizer
+
+    received = "None" if original is None else type(original).__name__
+    raise SFTError(
+        "could not resolve the underlying torch.optim.Optimizer for the "
+        f"distributed audit hook (received {received})"
+    )
+
+
 def _distributed_audit_callback() -> Any:
     """Build the rank-aware audit callback with a deferred torch import."""
     from transformers import TrainerCallback
@@ -469,10 +498,10 @@ def _distributed_audit_callback() -> Any:
             if optimizer is None:
                 trainer = getattr(self, "trainer", None)
                 optimizer = getattr(trainer, "optimizer", None)
-            if optimizer is not None:
-                self._optimizer_hook = optimizer.register_step_pre_hook(
-                    self._on_optimizer_step
-                )
+            optimizer = _resolve_torch_optimizer(optimizer)
+            self._optimizer_hook = optimizer.register_step_pre_hook(
+                self._on_optimizer_step
+            )
             self.initial_parameters = parameter_checksum(self.model)
             self.initial_parameter_ranks = gather_checksums(self.initial_parameters)
             self.initial_parameters_match = checksums_match(self.initial_parameter_ranks)
