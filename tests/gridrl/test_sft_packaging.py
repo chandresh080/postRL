@@ -43,6 +43,9 @@ def test_source_archive_is_deterministic_and_complete(tmp_path: Path) -> None:
     assert "src/gridrl/evaluation/sft_evaluation.py" in names
     assert "configs/gridrl/sft_experiment.yaml" in names
     assert "configs/gridrl/sft_dual_t4.yaml" in names
+    assert "configs/gridrl/sft_dual_t4_v3.yaml" in names
+    assert "configs/gridrl/sft_v3.yaml" in names
+    assert "configs/gridrl/sft_smoke_v3.yaml" in names
     assert "configs/gridrl/sft.yaml" in names
     assert "configs/gridrl/sft_smoke.yaml" in names
     assert "notebooks/kaggle/postrl-v3.ipynb" in names
@@ -65,6 +68,9 @@ def test_archive_refuses_missing_source_tree(tmp_path: Path) -> None:
 def test_notebook_has_required_cells() -> None:
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     assert notebook["nbformat"] == 4
+    cell_ids = [cell.get("id") for cell in notebook["cells"]]
+    assert all(isinstance(cell_id, str) and cell_id for cell_id in cell_ids)
+    assert len(cell_ids) == len(set(cell_ids)), "Notebook cell ids must be unique."
     code_text = "\n".join(
         "".join(cell["source"])
         for cell in notebook["cells"]
@@ -78,7 +84,15 @@ def test_notebook_has_required_cells() -> None:
         "run_evaluation",
         "launch_distributed_sft",
         "run_comparison",
-        "sft_dual_t4.yaml",
+        "sft_dual_t4_v3.yaml",
+        "sft_v3.yaml",
+        "sft_smoke_v3.yaml",
+        "postrl_phase3_source_v3.zip",
+        "dual_smoke_v3",
+        "dual_full_v3",
+        "EXPECTED_BITSANDBYTES",
+        "task_set_sha256",
+        "nonzero_hook_calls",
         "RUN_FULL",
         "assert_two_rank_run",
         "FULL_RESUME_FROM_CHECKPOINT",
