@@ -202,20 +202,30 @@ See `docs/gridrl/KAGGLE_RUN_GUIDE.md` for the experiment workflow.
 
 ### Distributed SFT
 
-The dual-T4 smoke configuration can be launched with:
+The current Kaggle workflow uses dedicated v3 configurations:
+
+- `configs/gridrl/sft_dual_t4_v3.yaml`: two-T4 training configuration.
+- `configs/gridrl/sft_smoke_v3.yaml`: smoke dataset, tagged `phase3-sft-smoke-v3`.
+- `configs/gridrl/sft_v3.yaml`: full dataset, tagged `phase3-sft-v3`.
+
+The notebook loads these configurations and writes to isolated `dual_smoke_v3` and
+`dual_full_v3` dataset/artifact directories. A direct smoke launch from the extracted
+source tree is:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc-per-node=2 \
   scripts/gridrl/train_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml \
+  --config configs/gridrl/sft_dual_t4_v3.yaml \
   --mode smoke \
-  --project-root /kaggle/working/voltrl_src \
+  --project-root /kaggle/working/postrl_src_v3 \
   --dataset-dir /kaggle/working/postrl_data/dual_smoke_v3 \
   --output-dir /kaggle/working/postrl_artifacts/dual_smoke_v3 \
   --overwrite
 ```
 
-Run the smoke configuration before attempting full training. It is intended to verify process placement, distributed gradient updates, checkpoint creation and adapter reload.
+Run the smoke configuration before attempting full training. It verifies process placement,
+distributed gradient updates, the class-balanced loss, checkpoint creation and adapter reload.
+Only a completed full run can support model-quality claims; smoke metrics are pipeline checks.
 
 The Kaggle notebook provides the current Phase 3.1 end-to-end workflow. It starts with a smoke run, isolates generated data and artefacts in `_v3` directories, and refuses to reuse evaluations whose dataset/configuration provenance does not match:
 
