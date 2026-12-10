@@ -899,19 +899,12 @@ def _distributed_audit_callback() -> Any:
             self.rank_report["final_parameter_checksum"] = final
             self.rank_report["final_parameter_checksums_match"] = checksums_match(ranks)
             final_step = int(getattr(state, "global_step", 0))
-            if (
-                not self.parameter_checksums
-                or self.parameter_checksums[-1].get("global_step") != final_step
-            ):
-                self.parameter_checksums.append(
-                    {
-                        "global_step": final_step,
-                        "parameters": final,
-                        "rank_checksums": ranks,
-                        "synchronised": checksums_match(ranks),
-                        "final_step": True,
-                    }
-                )
+            _append_final_parameter_event(
+                self.parameter_checksums,
+                final,
+                ranks,
+                final_step,
+            )
             if torch.cuda.is_available():
                 self.rank_report["peak_allocated_bytes"] = int(
                     torch.cuda.max_memory_allocated(self.context.local_rank)
@@ -937,6 +930,26 @@ def _checksum_interval(config: SFTExperimentConfig) -> int:
         return 1
     return max(1, config.training.logging_steps)
 
+
+
+def _append_final_parameter_event(
+    parameter_checksums: list[dict[str, Any]],
+    final_checksum: Mapping[str, Any],
+    rank_checksums: list[Mapping[str, Any]],
+    global_step: int,
+) -> None:
+    """Ensure the final optimizer step has a synchronised parameter snapshot."""
+    if parameter_checksums and parameter_checksums[-1].get("global_step") == global_step:
+        return
+    parameter_checksums.append(
+        {
+            "global_step": global_step,
+            "parameters": dict(final_checksum),
+            "rank_checksums": [dict(item) for item in rank_checksums],
+            "synchronised": checksums_match(rank_checksums),
+            "final_step": True,
+        }
+    )
 
 
 def _rank_zero_call(
