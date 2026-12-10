@@ -14,6 +14,7 @@ from gridrl.evaluation.sft_evaluation import (
     EvaluationError,
     ExampleEvaluation,
     compare_summaries,
+    directory_sha256,
     evaluation_directory,
     load_summary,
     run_comparison,
@@ -42,6 +43,7 @@ def make_example(
         correctness=validation.correctness.value,
         parse_ok=validation.parse_ok,
         schema_ok=validation.schema_ok,
+        text_is_clean=validation.text_is_clean,
         allocation_valid=validation.allocation_valid,
         reason_matches=validation.reason_matches,
         task_infeasibility_reason=validation.task_feasibility.reason,
@@ -100,6 +102,7 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["feasible_task_count"] == 3
     assert summary["infeasible_task_count"] == 1
     assert summary["json_parse_rate"] == 0.75
+    assert summary["clean_json_rate"] == 0.75
     assert summary["schema_valid_rate"] == 0.75
     assert summary["allocation_valid_rate"] == 0.25
     assert summary["feasible_claim_rate"] == 0.5
@@ -111,6 +114,7 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["false_claim_rate"] == 0.5
     assert summary["feasibility_accuracy"] == 0.25
     assert summary["task_valid_response_rate"] == 0.25
+    assert summary["strict_task_valid_response_rate"] == 0.25
     assert summary["feasible_task_allocation_valid_rate"] == pytest.approx(1 / 3)
     assert summary["infeasibility_reason_accuracy"] == 0.0
     assert summary["optimality_success_rate"] == pytest.approx(1 / 3)
@@ -132,6 +136,35 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
         "num_beams": 1,
         "max_new_tokens": 192,
     }
+
+
+def test_parseable_prose_is_not_counted_as_clean_json(task_factory, responses) -> None:
+    task = task_factory(task_id="strict-json")
+    reference = solve(task)
+    payload = responses.from_allocation(reference.allocation)
+    result = make_example(task, f"Here is the result: {payload}")
+
+    assert result.parse_ok is True
+    assert result.schema_ok is True
+    assert result.text_is_clean is False
+
+    summary = summarise_split(
+        [result], split="test", model_label="sft", max_new_tokens=192
+    )
+    assert summary["task_valid_response_rate"] == 1.0
+    assert summary["clean_json_rate"] == 0.0
+    assert summary["strict_task_valid_response_rate"] == 0.0
+
+
+def test_directory_sha256_is_deterministic_and_content_sensitive(tmp_path: Path) -> None:
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "nested/adapter.safetensors").write_bytes(b"adapter-v1")
+    first = directory_sha256(tmp_path)
+    assert first == directory_sha256(tmp_path)
+
+    (tmp_path / "nested/adapter.safetensors").write_bytes(b"adapter-v2")
+    assert first != directory_sha256(tmp_path)
 
 
 def test_empty_results_are_rejected() -> None:
