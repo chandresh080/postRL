@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from gridrl.config import INFEASIBLE_FAMILIES, GeneratorConfig
+from gridrl.data.dataset import DATASET_SCHEMA_VERSION, PROMPT_VERSION, read_jsonl
 from gridrl.data.generate import generate_dataset
 from gridrl.data.leakage import check_leakage, configuration_signature
 from gridrl.environment.parser import parse_response
@@ -134,13 +135,11 @@ def test_all_task_ids_are_globally_unique(bundle) -> None:
 
 
 def test_writing_and_reading_round_trip(bundle, tmp_path) -> None:
-    from gridrl.data.dataset import read_jsonl
-
     bundle.write(tmp_path)
     metadata = json.loads((tmp_path / "dataset_meta.json").read_text(encoding="utf-8"))
     manifest = metadata["manifest"]
-    assert manifest["schema_version"] == 1
-    assert manifest["prompt_version"] == "dispatch-cost-v2"
+    assert manifest["schema_version"] == DATASET_SCHEMA_VERSION
+    assert manifest["prompt_version"] == PROMPT_VERSION
     assert set(manifest["split_files"]) == set(bundle.splits)
     for split_name, records in bundle.splits.items():
         restored = read_jsonl(tmp_path / f"{split_name}.jsonl")
