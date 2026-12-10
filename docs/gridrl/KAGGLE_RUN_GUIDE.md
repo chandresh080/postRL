@@ -149,8 +149,11 @@ Full mode uses:
 - FP16 compute, 4-bit NF4 double quantisation
 - gradient checkpointing
 
-Expect hours, not minutes. Actual time depends on model download speed, sequence lengths
-and node contention.
+Expect the end-to-end full cell to take a substantial session. The base-model evaluation
+runs first and generates 500 test plus 500 OOD responses on one GPU; training then uses
+both GPUs; SFT evaluation generates another 1,000 responses. Training and evaluation
+have different progress displays. Actual time depends on model download speed, sequence
+lengths and node contention.
 
 ## 6. Resume after a disconnect
 
@@ -222,8 +225,9 @@ in the worker log; rank-specific errors include the failing rank.
 
 Each T4 holds one complete 4-bit replica plus activations. If a full run OOMs:
 
-- keep micro-batch 1 and sequence length 512
-- keep gradient accumulation 4 and world size 2
+- keep micro-batch 1 and gradient accumulation 4 with world size 2
+- do not lower the 520 / 128 / 680 token budgets without rerunning the full tokenization
+  preflight and checking class counts and filtered fractions
 - reduce `max_prompt_tokens`/`max_completion_tokens` only with a documented data-policy
   change
 - restart the session to clear the CUDA cache
