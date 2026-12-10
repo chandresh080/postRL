@@ -339,13 +339,86 @@ def batch_fingerprint(inputs: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def inverse_frequency_class_weights(
+    feasible_count: int,
+    infeasible_count: int,
+) -> dict[str, float]:
+    """Return mean-one inverse-frequency weights for the two feasibility classes."""
+    if feasible_count < 1 or infeasible_count < 1:
+        raise SFTError(
+            "SFT training requires at least one feasible and one infeasible example; "
+            f"observed feasible={feasible_count}, infeasible={infeasible_count}"
+        )
+    total = feasible_count + infeasible_count
+    return {
+        "feasible": total / (2.0 * feasible_count),
+        "infeasible": total / (2.0 * infeasible_count),
+    }
+
+
+def class_balanced_completion_loss(
+    logits: Any,
+    labels: Any,
+    example_feasible: Any,
+    *,
+    feasible_weight: float,
+    infeasible_weight: float,
+) -> Any:
+    """Average completion-token loss per example, then balance feasibility classes."""
+    import torch
+    import torch.nn.functional as functional
+
+    if not math.isfinite(feasible_weight) or feasible_weight <= 0.0:
+        raise SFTError("feasible loss weight must be positive and finite")
+    if not math.isfinite(infeasible_weight) or infeasible_weight <= 0.0:
+        raise SFTError("infeasible loss weight must be positive and finite")
+    if logits.ndim != 3 or labels.ndim != 2:
+        raise SFTError("expected logits [batch, sequence, vocab] and labels [batch, sequence]")
+    if logits.shape[:2] != labels.shape:
+        raise SFTError("logit and label batch/sequence dimensions do not match")
+    if example_feasible.numel() != labels.shape[0]:
+        raise SFTError("one feasibility class is required per example")
+
+    shifted_logits = logits[:, :-1, :].contiguous().float()
+    shifted_labels = labels[:, 1:].contiguous()
+    token_losses = functional.cross_entropy(
+        shifted_logits.view(-1, shifted_logits.shape[-1]),
+        shifted_labels.view(-1),
+        ignore_index=-100,
+        reduction="none",
+    ).view(shifted_labels.shape)
+    supervised = shifted_labels.ne(-100)
+    token_counts = supervised.sum(dim=1)
+    if bool((token_counts == 0).any()):
+        raise SFTError("every training example must contain supervised completion tokens")
+    per_example = (token_losses * supervised).sum(dim=1) / token_counts.clamp_min(1)
+
+    flags = example_feasible.to(device=logits.device, dtype=torch.bool).view(-1)
+    weights = torch.where(
+        flags,
+        torch.full_like(per_example, float(feasible_weight)),
+        torch.full_like(per_example, float(infeasible_weight)),
+    )
+    # Divide by batch size, not by the sum of weights. With per-device batch=1,
+    # normalising by sum(weights) would cancel the class weight entirely.
+    return (per_example * weights).mean()
+
+
 def _trainer_classes() -> tuple[Any, Any]:
     """Create Trainer subclasses without importing transformers at module import."""
     from transformers import Trainer, TrainerCallback
 
     class LossRecordingTrainer(Trainer):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(
+            self,
+            *args: Any,
+            feasible_loss_weight: float = 1.0,
+            infeasible_loss_weight: float = 1.0,
+            **kwargs: Any,
+        ) -> None:
             super().__init__(*args, **kwargs)
+            self.feasible_loss_weight = float(feasible_loss_weight)
+            self.infeasible_loss_weight = float(infeasible_loss_weight)
             self.training_loss_history: list[float] = []
             self.evaluation_loss_history: list[float] = []
             self.distributed_audit: Any = None
@@ -363,16 +436,31 @@ def _trainer_classes() -> tuple[Any, Any]:
             return_outputs: bool = False,
             **kwargs: Any,
         ) -> Any:
-            loss, outputs = super().compute_loss(
-                model, inputs, return_outputs=True, **kwargs
-            )
-            if loss is not None:
-                value = float(loss.detach().float().item())
-                history = (
-                    self.training_loss_history if model.training
-                    else self.evaluation_loss_history
+            labels = inputs.get("labels")
+            example_feasible = inputs.get("example_feasible")
+            if labels is None or example_feasible is None:
+                raise SFTError(
+                    "class-balanced SFT loss requires labels and example_feasible metadata"
                 )
-                history.append(value)
+            model_inputs = {
+                key: value
+                for key, value in inputs.items()
+                if key not in {"labels", "example_feasible"}
+            }
+            outputs = model(**model_inputs)
+            loss = class_balanced_completion_loss(
+                outputs.logits,
+                labels,
+                example_feasible,
+                feasible_weight=self.feasible_loss_weight,
+                infeasible_weight=self.infeasible_loss_weight,
+            )
+            value = float(loss.detach().float().item())
+            history = (
+                self.training_loss_history if model.training
+                else self.evaluation_loss_history
+            )
+            history.append(value)
             return (loss, outputs) if return_outputs else loss
 
     class GradientAuditCallback(TrainerCallback):
@@ -1076,10 +1164,15 @@ def run_sft(
         collator = SFTDataCollator(tokenizer, pad_to_multiple_of=8)
         train_dataset = TokenizedSFTDataset(train_build.examples)
         validation_dataset = TokenizedSFTDataset(validation_build.examples)
+        loss_class_weights = inverse_frequency_class_weights(
+            train_build.stats.feasible_count,
+            train_build.stats.infeasible_count,
+        )
 
         probe: dict[str, Any] | None = None
         if config.training.probe_forward_backward:
             probe_batch = collator([train_build.examples[0].to_dataset_row()])
+            probe_batch.pop("example_feasible")
             with measure_vram("forward_backward_probe") as stage:
                 probe = run_forward_backward_probe(model, probe_batch)
             vram["forward_backward_probe"] = stage
@@ -1106,6 +1199,8 @@ def run_sft(
             eval_dataset=validation_dataset,
             data_collator=collator,
             callbacks=[gradient_audit, distributed_audit],
+            feasible_loss_weight=loss_class_weights["feasible"],
+            infeasible_loss_weight=loss_class_weights["infeasible"],
         )
         # Give the audit callback a direct reference so the optimizer hook is
         # attached even when CallbackHandler does not forward it as a kwarg.
@@ -1134,6 +1229,7 @@ def run_sft(
             "model": bundle.to_dict(),
             "lora": lora_report.to_dict(),
             "training": config.training.to_dict(),
+            "loss_class_weights": loss_class_weights,
             "distributed": config.distributed.to_dict(),
             "hardware": hardware.to_dict(),
             "parameter_delta": delta,
@@ -1265,6 +1361,8 @@ def run_sft(
                 "gradient_audit": gradient_audit.to_dict(),
                 "validation_metrics": dict(validation_metrics),
                 "parameter_delta": delta,
+                "loss_objective": "class_balanced_per_example_completion_ce",
+                "loss_class_weights": loss_class_weights,
             },
             "adapter": {
                 "dir": str(adapter_dir),
