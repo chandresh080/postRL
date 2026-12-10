@@ -206,6 +206,37 @@ def _validate_resume_provenance(
             f"resume path is not a complete Trainer checkpoint: {checkpoint_path}"
         )
 
+    suffix = checkpoint_path.name.removeprefix("checkpoint-")
+    try:
+        checkpoint_step = int(suffix)
+        trainer_state = json.loads(
+            (checkpoint_path / "trainer_state.json").read_text(encoding="utf-8")
+        )
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise SFTError(
+            f"resume checkpoint has invalid step metadata: {checkpoint_path}"
+        ) from exc
+    if not isinstance(trainer_state, dict):
+        raise SFTError("resume checkpoint trainer_state.json is not an object")
+    global_step = trainer_state.get("global_step")
+    max_steps = trainer_state.get("max_steps")
+    if (
+        type(global_step) is not int
+        or type(max_steps) is not int
+        or global_step != checkpoint_step
+        or global_step <= 0
+        or max_steps <= 0
+    ):
+        raise SFTError(
+            "resume checkpoint trainer state does not match its directory step "
+            f"or has an invalid training schedule: {checkpoint_path}"
+        )
+    if global_step >= max_steps:
+        raise SFTError(
+            "resume checkpoint already reached its configured final optimizer step; "
+            "use the completed run artifacts or start a fresh output directory"
+        )
+
     config_path = output / "config.json"
     dataset_audit_path = output / "dataset_audit.json"
     source_path = output / "source_fingerprint.json"
