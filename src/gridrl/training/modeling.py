@@ -1049,16 +1049,14 @@ def _checkpoint_state_is_resumable(checkpoint: Path, expected_step: int) -> bool
         return False
     global_step = state.get("global_step")
     max_steps = state.get("max_steps")
-    if (
+    return not (
         type(global_step) is not int
         or type(max_steps) is not int
         or global_step != expected_step
         or global_step <= 0
         or max_steps <= 0
         or global_step >= max_steps
-    ):
-        return False
-    return True
+    )
 
 
 def find_latest_checkpoint(parent: str | Path) -> Path | None:
