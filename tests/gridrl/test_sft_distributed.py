@@ -34,6 +34,7 @@ from gridrl.training.sft import (
     _resolve_torch_optimizer,
     _trainer_classes,
     _training_acceptance_report,
+    _validate_resume_provenance,
     batch_fingerprint,
     build_training_arguments,
     class_balanced_completion_loss,
@@ -765,3 +766,62 @@ def test_torchrun_command_rejects_invalid_world_size() -> None:
         build_torchrun_command(config="c.yaml", nproc_per_node=0)
     with pytest.raises(DistributedLaunchError):
         build_torchrun_command(config="c.yaml", nnodes=0)
+
+
+
+# --- Checkpoint resume provenance ---
+
+
+def _resume_fixture(tmp_path: Path):
+    config = load_sft_config(DUAL_CONFIG, mode="smoke")
+    output = tmp_path / "run"
+    checkpoint = output / "checkpoints" / "checkpoint-10"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "trainer_state.json").write_text("{}", encoding="utf-8")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "config.json").write_text(
+        json.dumps(config.to_dict()), encoding="utf-8"
+    )
+    manifest = {
+        "schema_version": 2,
+        "prompt_version": "dispatch-feasibility-first-v3",
+        "config_sha256": "generator-config-hash",
+        "split_files": {"train": {"path": "train.jsonl", "sha256": "train-hash"}},
+    }
+    (output / "dataset_audit.json").write_text(
+        json.dumps({"manifest": manifest}), encoding="utf-8"
+    )
+    return config, output, checkpoint, manifest
+
+
+def test_resume_provenance_accepts_matching_config_and_dataset(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+
+    _validate_resume_provenance(output, checkpoint, config, manifest)
+
+
+def test_resume_provenance_rejects_changed_training_config(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    saved = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    saved["training"]["learning_rate"] *= 2
+    (output / "config.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    with pytest.raises(SFTError, match="configuration differs"):
+        _validate_resume_provenance(output, checkpoint, config, manifest)
+
+
+def test_resume_provenance_rejects_changed_dataset_manifest(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    changed_manifest = {**manifest, "config_sha256": "different-generator-hash"}
+
+    with pytest.raises(SFTError, match="dataset manifest differs"):
+        _validate_resume_provenance(output, checkpoint, config, changed_manifest)
+
+
+def test_resume_provenance_rejects_checkpoint_outside_run_directory(tmp_path: Path) -> None:
+    config, output, _checkpoint, manifest = _resume_fixture(tmp_path)
+    external_checkpoint = tmp_path / "external-checkpoint"
+    external_checkpoint.mkdir()
+
+    with pytest.raises(SFTError, match="output/checkpoints directory"):
+        _validate_resume_provenance(output, external_checkpoint, config, manifest)

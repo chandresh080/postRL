@@ -93,6 +93,7 @@ The base-model evaluation is performed on the full 500-example test and 500-exam
 - `RESET_OUTPUTS = True`: clear the selected artifact directories. When full mode is enabled, both smoke and full artifacts are cleared.
 - `RESET_DATASETS = True`: regenerate the selected dataset directories. When full mode is enabled, both smoke and full datasets are cleared.
 - For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not set this for a completed run, and do not combine resume with output/data resets or overwrite. The notebook rejects a resume request when `run_complete.json` already exists. Rerun the notebook from the beginning.
+- Before resuming, the trainer verifies that the checkpoint is inside the same run's `checkpoints/` directory, that the saved training configuration still matches (excluding only the resume selector), and that the original dataset manifest is unchanged. A missing or mismatched provenance record stops the resume before the prior metadata is overwritten. Use the original configuration/data, or start with a fresh output directory; do not resume after changing training hyperparameters.
 
 A pre-v3 `run_complete.json` or evaluation is never considered a valid v3 run because it lives outside the v3 directories and does not share the v3 configuration/data manifest.
 
