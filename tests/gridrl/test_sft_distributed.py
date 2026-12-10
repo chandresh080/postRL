@@ -31,6 +31,7 @@ from gridrl.training.modeling import (
 )
 from gridrl.training.sft import (
     SFTError,
+    _clear_fresh_training_state,
     _resolve_torch_optimizer,
     _trainer_classes,
     _training_acceptance_report,
@@ -825,3 +826,47 @@ def test_resume_provenance_rejects_checkpoint_outside_run_directory(tmp_path: Pa
 
     with pytest.raises(SFTError, match="output/checkpoints directory"):
         _validate_resume_provenance(output, external_checkpoint, config, manifest)
+
+def test_fresh_overwrite_clears_old_training_state_but_preserves_launcher_logs(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "run"
+    checkpoint = output / "checkpoints" / "checkpoint-500"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "trainer_state.json").write_text("{}", encoding="utf-8")
+    adapter = output / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_model.safetensors").write_bytes(b"old-adapter")
+
+    stale_files = (
+        "config.json",
+        "environment.json",
+        "hardware.json",
+        "dataset_audit.json",
+        "data_stats.json",
+        "distributed.json",
+        "lora_report.json",
+        "probe.json",
+        "gradient_audit.json",
+        "parameter_delta.json",
+        "adapter_files.json",
+        "adapter_reload.json",
+        "vram.json",
+        "run_complete.json",
+        "run_failed.json",
+    )
+    for name in stale_files:
+        (output / name).write_text("stale", encoding="utf-8")
+
+    # The torchrun parent process owns these files; clearing the child training
+    # state must not unlink its open log or its eventual launch summary.
+    (output / "launch.log").write_text("active launch log", encoding="utf-8")
+    (output / "launch.json").write_text('{"returncode": 0}', encoding="utf-8")
+
+    _clear_fresh_training_state(output)
+
+    assert not (output / "checkpoints").exists()
+    assert not (output / "adapter").exists()
+    assert all(not (output / name).exists() for name in stale_files)
+    assert (output / "launch.log").read_text(encoding="utf-8") == "active launch log"
+    assert (output / "launch.json").read_text(encoding="utf-8") == '{"returncode": 0}'
