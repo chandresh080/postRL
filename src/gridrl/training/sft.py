@@ -112,6 +112,72 @@ def resolve_training_paths(
     return dataset_config_path, resolved_dataset, resolved_output
 
 
+def _validate_resume_provenance(
+    output_dir: str | Path,
+    checkpoint: str | Path,
+    config: SFTExperimentConfig,
+    dataset_manifest: Mapping[str, Any],
+) -> None:
+    """Refuse to resume a checkpoint under different config or dataset provenance."""
+    output = Path(output_dir).resolve()
+    checkpoint_path = Path(checkpoint).resolve()
+    checkpoint_root = (output / "checkpoints").resolve()
+
+    try:
+        checkpoint_path.relative_to(checkpoint_root)
+    except ValueError as exc:
+        raise SFTError(
+            "resume checkpoint must belong to this run's output/checkpoints directory"
+        ) from exc
+    if (
+        checkpoint_path == checkpoint_root
+        or checkpoint_path.parent != checkpoint_root
+        or not checkpoint_path.is_dir()
+        or not (checkpoint_path / "trainer_state.json").is_file()
+    ):
+        raise SFTError(
+            f"resume path is not a complete Trainer checkpoint: {checkpoint_path}"
+        )
+
+    config_path = output / "config.json"
+    dataset_audit_path = output / "dataset_audit.json"
+    if not config_path.is_file() or not dataset_audit_path.is_file():
+        raise SFTError(
+            "cannot verify checkpoint provenance: the previous config.json or "
+            "dataset_audit.json is missing; use a fresh output directory"
+        )
+
+    saved_config = json.loads(config_path.read_text(encoding="utf-8"))
+    expected_config = config.to_dict()
+    if not isinstance(saved_config, dict):
+        raise SFTError("previous config.json is not a valid configuration object")
+
+    # The resume selector chooses a checkpoint; it is not a training hyperparameter.
+    for payload in (saved_config, expected_config):
+        training = payload.get("training")
+        if isinstance(training, dict):
+            training.pop("resume_from_checkpoint", None)
+    if saved_config != expected_config:
+        raise SFTError(
+            "checkpoint training configuration differs from the current config; "
+            "resume only with the original configuration or use a fresh output directory"
+        )
+
+    previous_audit = json.loads(dataset_audit_path.read_text(encoding="utf-8"))
+    previous_manifest = (
+        previous_audit.get("manifest") if isinstance(previous_audit, dict) else None
+    )
+    if (
+        not isinstance(previous_manifest, Mapping)
+        or not isinstance(dataset_manifest, Mapping)
+        or dict(previous_manifest) != dict(dataset_manifest)
+    ):
+        raise SFTError(
+            "checkpoint dataset manifest differs from the current dataset; "
+            "resume only with the original dataset or use a fresh output directory"
+        )
+
+
 def _write_json(path: Path, payload: Any, *, overwrite: bool) -> None:
     if path.exists() and not overwrite:
         raise SFTError(
@@ -1055,6 +1121,11 @@ def run_sft(
         else config.training.resume_from_checkpoint
     )
     resume = resolve_resume_checkpoint(resume_value, output / "checkpoints")
+    if resume is not None and overwrite:
+        raise SFTError(
+            "overwrite and checkpoint resume are mutually exclusive; resume preserves "
+            "the original run, while overwrite starts a fresh run"
+        )
     allow_rewrite = overwrite or resume is not None
 
     _require_training_stack()
@@ -1091,18 +1162,24 @@ def run_sft(
                 output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
             )
 
-        _rank_zero_call(context, "write startup metadata", write_startup_metadata)
-
         def audit_dataset() -> dict[str, Any]:
             report = ensure_dataset(
                 dataset_config_path, dataset_path, regenerate=regenerate_dataset
             )
+            if resume is not None:
+                _validate_resume_provenance(
+                    output,
+                    resume,
+                    config,
+                    report["manifest"],
+                )
             _write_json(
                 output / "dataset_audit.json", report, overwrite=allow_rewrite
             )
             return report
 
         dataset_report = _rank_zero_call(context, "generate and audit dataset", audit_dataset)
+        _rank_zero_call(context, "write startup metadata", write_startup_metadata)
 
     except BaseException:
         with suppress(Exception):
