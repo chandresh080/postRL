@@ -1505,6 +1505,7 @@ def run_sft(
             "hardware": hardware.to_dict(),
             "parameter_delta": delta,
             "source_fingerprint": source_fingerprint,
+            "runtime_fingerprint": runtime_fingerprint(environment),
         }
         def save_and_reload_adapter() -> dict[str, Any]:
             with measure_vram("adapter_save") as stage:
