@@ -1,7 +1,7 @@
 # Phase 3 — Kaggle Dual-T4 Run Guide
 
-This guide describes the genuine two-GPU QLoRA SFT run in
-`docs/gridrl/PHASE3_SFT_DESIGN.md`. It assumes a free Kaggle GPU session and no paid
+This guide describes the Phase 3.1 two-GPU QLoRA SFT run in
+`notebooks/kaggle/voltrl_phase3_sft.ipynb`. It assumes a free Kaggle GPU session and no paid
 services.
 
 ## 1. Build and upload the source archive
@@ -57,9 +57,11 @@ RESET_OUTPUTS = False
 FULL_RESUME_FROM_CHECKPOINT = None
 ```
 
-The notebook reuses a completed smoke run or evaluation only after checking its
-configuration, dataset manifest, model revision and adapter path. This supports a
-kernel restart without repeating completed smoke training. Set
+The notebook uses new `dual_smoke_v31` and `dual_full_v31` data/output directories so
+pre-Phase-3.1 manifests and adapters cannot be reused. It reuses a completed run or
+evaluation only after checking its objective/configuration, dataset manifest, model
+revision and adapter path. This supports a kernel restart without repeating completed
+smoke training. Set
 `OVERWRITE_EVALUATIONS = True` to rebuild evaluation outputs without retraining.
 Set `RESET_OUTPUTS = True` for a clean rerun; when `RUN_FULL = True`, this clears
 both smoke and full output directories. Do not combine output reset with checkpoint
@@ -85,8 +87,8 @@ torchrun --standalone --nnodes=1 --nproc-per-node=2
   scripts/gridrl/train_sft.py
   --config configs/gridrl/sft_dual_t4.yaml
   --mode smoke
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke
+  --dataset-dir /kaggle/working/voltrl_data/dual_smoke_v31
+  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke_v31
 ```
 
 Two optimiser steps are requested. Each rank receives different examples from the same
@@ -112,22 +114,25 @@ shows:
   `deterministic_reload: true`
 - `distributed.json`: peak allocated and reserved VRAM reported separately for each rank
 - `evaluation/base/*_summary.json` and `evaluation/sft/*_summary.json`: both splits present
-- `evaluation/comparison.json`: rate and gap deltas for `test` and `ood_test`
+- `evaluation/comparison.json`: rate and gap deltas for `test` and `ood_test`, including
+  per-family metrics for feasible, boundary, capacity-infeasible and emissions-infeasible tasks
 
 Smoke results are a pipeline check, not model-quality evidence.
 
 ## 5. Full run
 
-Only after the smoke run passes, set `RUN_FULL = True` and run the guarded full cell, or
-launch manually:
+Only after the fresh Phase 3.1 smoke run passes, set `RUN_FULL = True` and run the guarded
+full cell. The notebook first generates/audits the full dataset, tokenizes all train and
+validation examples, checks that both feasibility classes survived filtering, and prints
+the computed class weights. It then evaluates the base model and trains. Or launch manually:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc-per-node=2 \
   scripts/gridrl/train_sft.py \
   --config configs/gridrl/sft_dual_t4.yaml --mode full \
   --project-root /kaggle/working/voltrl_src \
-  --dataset-dir /kaggle/working/voltrl_data/dual_full \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_full \
+  --dataset-dir /kaggle/working/voltrl_data/dual_full_v31 \
+  --output-dir /kaggle/working/voltrl_artifacts/dual_full_v31 \
   --overwrite
 ```
 
@@ -136,7 +141,10 @@ Full mode uses:
 - 2000 train / 250 validation / 500 test / 500 OOD records
 - 2 epochs
 - micro-batch 1, gradient accumulation 4, world size 2
-- max sequence length 512
+- max prompt 520 / completion 128 / maximum sequence length 680
+- class-balanced per-example completion cross-entropy, with inverse-frequency weights
+- training split has 30% infeasible capacity/emissions tasks; validation, test and OOD
+  retain the configured natural distributions
 - LoRA r=8, alpha=16, dropout=0.05
 - FP16 compute, 4-bit NF4 double quantisation
 - gradient checkpointing
@@ -149,7 +157,7 @@ and node contention.
 Checkpoints are written under:
 
 ```text
-/kaggle/working/voltrl_artifacts/dual_full/checkpoints/checkpoint-*
+/kaggle/working/voltrl_artifacts/dual_full_v31/checkpoints/checkpoint-*
 ```
 
 In the notebook setup cell, set:
@@ -169,7 +177,7 @@ deliberate fresh training run.
 
 ## 7. Inspect and export artefacts
 
-The notebook lists every artefact under `/kaggle/working/voltrl_artifacts/dual_smoke/`.
+The notebook lists every artefact under `/kaggle/working/voltrl_artifacts/dual_smoke_v31/`.
 At minimum, download or save:
 
 - `run_complete.json`, `distributed.json`
@@ -246,8 +254,8 @@ targets silently.
 ## 9. Claim policy
 
 - CPU tests with mocked torch do not prove NCCL, DDP or T4 behaviour.
-- Smoke mode passing means the two-process pipeline ran end to end on that Kaggle session;
-  it is not evidence that SFT improves quality.
+- Smoke mode passing means the two-process Phase 3.1 pipeline ran end to end on that Kaggle
+  session; it is not evidence that SFT improves quality.
 - A full-run claim requires the full dataset and schedule to complete, with the artefacts
   above available for inspection.
 - Report base and SFT metrics separately for `test` and `ood_test`. Do not average them
