@@ -14,6 +14,7 @@ import inspect
 import json
 import math
 import os
+import shutil
 import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -191,6 +192,42 @@ def _write_json(path: Path, payload: Any, *, overwrite: bool) -> None:
         encoding="utf-8",
     )
     os.replace(temporary, path)
+
+
+def _clear_fresh_training_state(output_dir: str | Path) -> None:
+    """Remove prior training state without unlinking the active launcher logs.
+
+    A fresh overwrite must not leave older Trainer checkpoints available to a
+    later automatic resume request. Keep launch.log/launch.json intact because
+    the parent torchrun launcher owns those files.
+    """
+    output = Path(output_dir)
+    for name in ("checkpoints", "adapter"):
+        path = output / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+    stale_files = (
+        "config.json",
+        "environment.json",
+        "hardware.json",
+        "dataset_audit.json",
+        "data_stats.json",
+        "distributed.json",
+        "lora_report.json",
+        "probe.json",
+        "gradient_audit.json",
+        "parameter_delta.json",
+        "adapter_files.json",
+        "adapter_reload.json",
+        "vram.json",
+        "run_complete.json",
+        "run_failed.json",
+    )
+    for name in stale_files:
+        (output / name).unlink(missing_ok=True)
 
 
 def write_rank_zero_json(
@@ -1148,6 +1185,13 @@ def run_sft(
             raise SFTError(
                 f"effective global batch size {effective_batch} does not match "
                 f"distributed.effective_batch_size={config.distributed.effective_batch_size}"
+            )
+
+        if overwrite:
+            _rank_zero_call(
+                context,
+                "clear stale training state for fresh overwrite",
+                lambda: _clear_fresh_training_state(output),
             )
 
         def write_startup_metadata() -> None:
