@@ -1040,6 +1040,8 @@ def reload_adapter_check(
 def _checkpoint_has_resume_state(
     checkpoint: Path,
     expected_world_size: int,
+    *,
+    require_scaler: bool = False,
 ) -> bool:
     """Check that model, optimizer, scheduler and rank RNG states are present."""
     optimizer_files = ("optimizer.pt", "optimizer.bin")
@@ -1064,6 +1066,11 @@ def _checkpoint_has_resume_state(
         for name in optimizer_files
     ):
         return False
+    if require_scaler and not (
+        (checkpoint / "scaler.pt").is_file()
+        and (checkpoint / "scaler.pt").stat().st_size > 0
+    ):
+        return False
     if not any(
         (checkpoint / name).is_file() and (checkpoint / name).stat().st_size > 0
         for name in adapter_weight_files
@@ -1085,9 +1092,15 @@ def _checkpoint_state_is_resumable(
     checkpoint: Path,
     expected_step: int,
     expected_world_size: int,
+    *,
+    require_scaler: bool = False,
 ) -> bool:
     """Validate Trainer state and every required checkpoint component."""
-    if not _checkpoint_has_resume_state(checkpoint, expected_world_size):
+    if not _checkpoint_has_resume_state(
+        checkpoint,
+        expected_world_size,
+        require_scaler=require_scaler,
+    ):
         return False
     try:
         state = json.loads(
@@ -1113,6 +1126,7 @@ def find_latest_checkpoint(
     parent: str | Path,
     *,
     expected_world_size: int = 1,
+    require_scaler: bool = False,
 ) -> Path | None:
     """Return the newest checkpoint whose Trainer state is safely resumable.
 
@@ -1132,7 +1146,12 @@ def find_latest_checkpoint(
         if not suffix.isdigit():
             continue
         step = int(suffix)
-        if _checkpoint_state_is_resumable(child, step, expected_world_size):
+        if _checkpoint_state_is_resumable(
+            child,
+            step,
+            expected_world_size,
+            require_scaler=require_scaler,
+        ):
             candidates.append((step, child))
     if not candidates:
         return None
@@ -1144,6 +1163,7 @@ def resolve_resume_checkpoint(
     checkpoint_root: str | Path,
     *,
     expected_world_size: int = 1,
+    require_scaler: bool = False,
 ) -> Path | None:
     if value is None or value is False:
         return None
@@ -1151,6 +1171,7 @@ def resolve_resume_checkpoint(
         return find_latest_checkpoint(
             checkpoint_root,
             expected_world_size=expected_world_size,
+            require_scaler=require_scaler,
         )
     if isinstance(value, str):
         path = Path(value)
