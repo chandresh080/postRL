@@ -59,8 +59,8 @@ def test_pinned_phase3_settings() -> None:
     assert config.training.fp16 is True
     assert config.training.bf16 is False
     assert config.training.gradient_checkpointing is True
-    assert config.data.max_seq_length == 512
-    assert config.data.max_prompt_tokens == 384
+    assert config.data.max_seq_length == 680
+    assert config.data.max_prompt_tokens == 520
     assert config.data.max_completion_tokens == 128
     assert config.evaluation.do_sample is False
     assert config.evaluation.num_beams == 1
