@@ -48,7 +48,15 @@ def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
     tmp_path: Path,
 ) -> None:
     assert find_latest_checkpoint(tmp_path) is None
-    for name in ("checkpoint-2", "checkpoint-10", "checkpoint-20", "checkpoint-final", "not-a-checkpoint"):
+    for name in (
+        "checkpoint-2",
+        "checkpoint-10",
+        "checkpoint-15",
+        "checkpoint-18",
+        "checkpoint-20",
+        "checkpoint-final",
+        "not-a-checkpoint",
+    ):
         (tmp_path / name).mkdir()
     # Numeric suffix alone is insufficient: interrupted writes can leave an
     # incomplete directory newer than the latest resumable checkpoint.
