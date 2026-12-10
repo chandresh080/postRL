@@ -1016,7 +1016,13 @@ def _training_acceptance_report(
         f"distinct first batches: {distributed_report.get('rank_first_batches_distinct')}",
     )
 
-    required_steps = max(2, config.training.max_steps) if config.training.max_steps > 0 else 2
+    # Smoke mode needs two explicit optimizer updates. Full mode may resume
+    # with only one update left; its exact global schedule is checked separately.
+    required_steps = (
+        max(2, config.training.max_steps)
+        if 0 < config.training.max_steps <= 8
+        else 1
+    )
     replica_parameter_counts: list[int] = []
     for rank_index, report in enumerate(rank_reports):
         rank = report.get("rank")
