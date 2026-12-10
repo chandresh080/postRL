@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -105,12 +106,17 @@ def test_notebook_has_required_cells() -> None:
     assert "sft_path.write_text" not in code_text
     assert "CONFIG_PATH.write_text" not in code_text
     assert "--no-deps" in code_text
+    assert code_text.index("bitsandbytes==0.50.2") < code_text.index("expected_versions")
     assert "torch==2.11.0" not in code_text
     assert "postrl-v2.ipynb" not in code_text
     cell_ids = [cell["id"] for cell in notebook["cells"]]
     assert len(cell_ids) == len(set(cell_ids))
-    assert all(1 <= len(cell_id) <= 64 for cell_id in cell_ids)
-    assert sum("launch_distributed_sft(" in "".join(cell["source"]) for cell in notebook["cells"]) == 2
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cell_id) for cell_id in cell_ids)
+    launch_cell_count = sum(
+        "launch_distributed_sft(" in "".join(cell["source"])
+        for cell in notebook["cells"]
+    )
+    assert launch_cell_count == 2
     assert "ThreadPoolExecutor" not in code_text
     assert all(cell["cell_type"] in {"markdown", "code"} for cell in notebook["cells"])
 
