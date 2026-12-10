@@ -65,45 +65,45 @@ def render_prompt(task: EnergyTask) -> str:
         )
 
     return (
-        "You are an energy dispatch planner solving one single-hour problem.\\n"
-        f"Demand: {_format_number(task.demand_mw)} MW.\\n"
+        "You are an energy dispatch planner solving one single-hour problem.\n"
+        f"Demand: {_format_number(task.demand_mw)} MW.\n"
         "Capacities (MW): "
         f"solar={_format_number(task.solar_capacity_mw)}, "
         f"wind={_format_number(task.wind_capacity_mw)}, "
         f"conventional={_format_number(task.conventional_capacity_mw)}, "
-        f"battery={_format_number(task.battery_capacity_mw)}.\\n"
-        f"Total available capacity: {_format_number(total_capacity)} MW.\\n"
-        f"Capacity margin (total capacity minus demand): {_format_number(capacity_margin)} MW.\\n"
+        f"battery={_format_number(task.battery_capacity_mw)}.\n"
+        f"Total available capacity: {_format_number(total_capacity)} MW.\n"
+        f"Capacity margin (total capacity minus demand): {_format_number(capacity_margin)} MW.\n"
         "Costs (currency/MWh): "
         f"solar={_format_number(task.solar_cost_per_mwh)}, "
         f"wind={_format_number(task.wind_cost_per_mwh)}, "
         f"conventional={_format_number(task.conventional_cost_per_mwh)}, "
-        f"battery={_format_number(task.battery_cost_per_mwh)}.\\n"
+        f"battery={_format_number(task.battery_cost_per_mwh)}.\n"
         "Emissions factors (kg CO2e/MWh): "
         f"solar={_format_number(task.solar_emissions_kg_per_mwh)}, "
         f"wind={_format_number(task.wind_emissions_kg_per_mwh)}, "
         f"conventional={_format_number(task.conventional_emissions_kg_per_mwh)}, "
-        f"battery={_format_number(task.battery_emissions_kg_per_mwh)}.\\n"
-        f"Emissions limit: {emissions_limit}.\\n"
-        f"Emissions feasibility screen: {emissions_screen}.\\n"
-        "Apply this feasibility-first procedure before constructing an allocation:\\n"
+        f"battery={_format_number(task.battery_emissions_kg_per_mwh)}.\n"
+        f"Emissions limit: {emissions_limit}.\n"
+        f"Emissions feasibility screen: {emissions_screen}.\n"
+        "Apply this feasibility-first procedure before constructing an allocation:\n"
         "1. If total available capacity is below demand, report infeasible with "
-        "reason \\"insufficient_generation_capacity\\" and allocation null.\\n"
+        "reason \"insufficient_generation_capacity\" and allocation null.\n"
         "2. If an emissions limit exists, determine the minimum emissions required "
         "to meet demand within source capacities. If that minimum exceeds the limit, "
-        "report infeasible with reason \\"emissions_constraint\\" and allocation null.\\n"
+        "report infeasible with reason \"emissions_constraint\" and allocation null.\n"
         "3. Only after both screens pass, report feasible and find the minimum-cost "
         "allocation. Its four values must be non-negative, within their capacities, "
-        "sum to demand, and satisfy the emissions limit.\\n"
-        "Never assume feasibility merely because an allocation can be written.\\n"
+        "sum to demand, and satisfy the emissions limit.\n"
+        "Never assume feasibility merely because an allocation can be written.\n"
         'Return exactly one JSON object with keys in this order: '
         '{"feasible": <boolean>, "reason": <reason_code_or_null>, '
-        '"allocation": <allocation_object_or_null>}.\\n'
+        '"allocation": <allocation_object_or_null>}.\n'
         "For a feasible result, reason must be null and allocation must contain "
         "solar_mw, wind_mw, conventional_mw and battery_mw. For an infeasible "
         "result, allocation must be null and reason must be one of "
         '"insufficient_generation_capacity", "emissions_constraint", '
-        '"no_feasible_dispatch", "unknown".\\n'
+        '"no_feasible_dispatch", "unknown".\n'
     )
 
 @dataclass(frozen=True)
