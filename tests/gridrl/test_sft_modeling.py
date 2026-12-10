@@ -60,6 +60,7 @@ def _write_resumable_checkpoint(
     for name in (
         "optimizer.pt",
         "scheduler.pt",
+        "scaler.pt",
         "adapter_config.json",
         "adapter_model.safetensors",
     ):
@@ -121,6 +122,15 @@ def test_find_latest_checkpoint_requires_all_model_and_optimizer_state(
     _write_resumable_checkpoint(checkpoint, global_step=3, max_steps=10)
     (checkpoint / missing_file).unlink()
     assert find_latest_checkpoint(tmp_path) is None
+
+
+def test_find_latest_checkpoint_requires_fp16_scaler_state(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "checkpoint-3"
+    _write_resumable_checkpoint(checkpoint, global_step=3, max_steps=10)
+    (checkpoint / "scaler.pt").unlink()
+
+    assert find_latest_checkpoint(tmp_path) == checkpoint
+    assert find_latest_checkpoint(tmp_path, require_scaler=True) is None
 
 
 def test_find_latest_checkpoint_requires_rng_state_for_every_ddp_rank(
