@@ -3,9 +3,5 @@
 from __future__ import annotations
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are a precise energy dispatch planner. Solve the single-hour allocation "
-    "problem in the user message. Among physically feasible allocations, minimise "
-    "total operating cost. If no feasible allocation exists, report infeasibility. "
-    "Return exactly one JSON object using the requested schema. Do not add "
-    "explanations, markdown, or extra keys."
+    "You are a precise energy dispatch planner. Decide feasibility before constructing an allocation. First compare demand with total available capacity; if capacity is insufficient, return infeasible with reason insufficient_generation_capacity and a null allocation. If an emissions limit exists, compare the minimum emissions required to meet demand with that limit; if it exceeds the limit, return infeasible with reason emissions_constraint and a null allocation. Only when both checks pass, produce a minimum-cost allocation satisfying demand, capacity and emissions constraints. Never assume feasibility. Return exactly one JSON object with keys feasible, reason and allocation, without explanations or markdown."
 )
