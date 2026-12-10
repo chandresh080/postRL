@@ -810,7 +810,9 @@ def _resume_fixture(tmp_path: Path):
     output = tmp_path / "run"
     checkpoint = output / "checkpoints" / "checkpoint-10"
     checkpoint.mkdir(parents=True)
-    (checkpoint / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "trainer_state.json").write_text(
+        json.dumps({"global_step": 10, "max_steps": 100}), encoding="utf-8"
+    )
     output.mkdir(parents=True, exist_ok=True)
     (output / "config.json").write_text(
         json.dumps(config.to_dict()), encoding="utf-8"
@@ -887,6 +889,30 @@ def test_resume_provenance_rejects_changed_runtime_packages(tmp_path: Path) -> N
     with pytest.raises(SFTError, match="runtime environment differs"):
         _validate_resume_provenance(
             output, checkpoint, config, manifest, source, changed_environment
+        )
+
+
+def test_resume_provenance_rejects_checkpoint_step_mismatch(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    (checkpoint / "trainer_state.json").write_text(
+        json.dumps({"global_step": 9, "max_steps": 100}), encoding="utf-8"
+    )
+
+    with pytest.raises(SFTError, match="does not match its directory step"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, environment
+        )
+
+
+def test_resume_provenance_rejects_checkpoint_at_final_step(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    (checkpoint / "trainer_state.json").write_text(
+        json.dumps({"global_step": 10, "max_steps": 10}), encoding="utf-8"
+    )
+
+    with pytest.raises(SFTError, match="already reached its configured final"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, environment
         )
 
 
