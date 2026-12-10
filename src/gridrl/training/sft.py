@@ -366,7 +366,7 @@ def class_balanced_completion_loss(
 ) -> Any:
     """Average completion-token loss per example, then balance feasibility classes."""
     import torch
-    import torch.nn.functional as functional
+    from torch.nn import functional
 
     if not math.isfinite(feasible_weight) or feasible_weight <= 0.0:
         raise SFTError("feasible loss weight must be positive and finite")
