@@ -171,7 +171,8 @@ def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -
     adapter = tmp_path / "adapter"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
-    current_source = compute_source_fingerprint(Path.cwd())
+    project_root = Path("configs/gridrl/sft_dual_t4_v3.yaml").resolve().parents[2]
+    current_source = compute_source_fingerprint(project_root)
     runtime = runtime_fingerprint(collect_environment())
     changed_runtime = {
         **runtime,
