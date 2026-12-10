@@ -52,8 +52,20 @@ def test_find_latest_checkpoint_uses_numeric_suffix_and_skips_incomplete(
         (tmp_path / name).mkdir()
     # Numeric suffix alone is insufficient: interrupted writes can leave an
     # incomplete directory newer than the latest resumable checkpoint.
-    (tmp_path / "checkpoint-2" / "trainer_state.json").write_text("{}", encoding="utf-8")
-    (tmp_path / "checkpoint-10" / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "checkpoint-2" / "trainer_state.json").write_text(
+        '{"global_step": 2, "max_steps": 20}', encoding="utf-8"
+    )
+    (tmp_path / "checkpoint-10" / "trainer_state.json").write_text(
+        '{"global_step": 10, "max_steps": 20}', encoding="utf-8"
+    )
+    # Newer directories that are mismatched or already complete are not
+    # valid automatic-resume targets.
+    (tmp_path / "checkpoint-15" / "trainer_state.json").write_text(
+        '{"global_step": 14, "max_steps": 20}', encoding="utf-8"
+    )
+    (tmp_path / "checkpoint-18" / "trainer_state.json").write_text(
+        '{"global_step": 18, "max_steps": 18}', encoding="utf-8"
+    )
     assert find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-10"
 
 
@@ -62,7 +74,9 @@ def test_resolve_resume_checkpoint_handles_supported_values(tmp_path: Path) -> N
     assert resolve_resume_checkpoint(False, tmp_path) is None
     checkpoint = tmp_path / "checkpoint-4"
     checkpoint.mkdir()
-    (checkpoint / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "trainer_state.json").write_text(
+        '{"global_step": 4, "max_steps": 10}', encoding="utf-8"
+    )
     (tmp_path / "checkpoint-9").mkdir()  # newer but incomplete
     assert resolve_resume_checkpoint(True, tmp_path) == checkpoint
     assert resolve_resume_checkpoint("auto", tmp_path) == checkpoint
