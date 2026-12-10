@@ -528,7 +528,7 @@ def summarise_split(
         ),
         "task_ids": [item.task_id for item in results],
         "task_set_sha256": hashlib.sha256(
-            "\\n".join(item.task_id for item in results).encode("utf-8")
+            "\n".join(item.task_id for item in results).encode("utf-8")
         ).hexdigest(),
         "correctness_counts": dict(sorted(correctness_counts.items())),
         "optimality": optimality.to_dict(),
@@ -606,6 +606,8 @@ def compare_summaries(
         comparison["by_family"] = {}
         family_rate_keys = (
             "task_valid_response_rate",
+            "strict_task_valid_response_rate",
+            "clean_json_rate",
             "allocation_valid_rate",
             "feasibility_accuracy",
             "false_feasible_claim_rate",
