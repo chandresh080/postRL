@@ -171,8 +171,10 @@ def runtime_fingerprint(environment: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "python_version": environment.get("python_version"),
         "platform": environment.get("platform"),
+        "cuda_available": environment.get("cuda_available"),
         "cuda_version": environment.get("cuda_version"),
         "cudnn_version": environment.get("cudnn_version"),
+        "gpu_count": environment.get("gpu_count"),
         "packages": dict(packages),
     }
 
