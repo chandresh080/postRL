@@ -720,6 +720,8 @@ def run_evaluation(
                 f"adapter directory has no adapter_metadata.json: {adapter_path}"
             )
         adapter_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if not isinstance(adapter_metadata, dict):
+            raise EvaluationError("adapter metadata must be a JSON object")
         saved_model = adapter_metadata.get("model")
         if not isinstance(saved_model, dict):
             raise EvaluationError("adapter metadata has no model provenance")
