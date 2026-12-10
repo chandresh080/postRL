@@ -61,10 +61,10 @@ def _write_resumable_checkpoint(
         "optimizer.pt",
         "scheduler.pt",
         "scaler.pt",
-        "adapter_config.json",
         "adapter_model.safetensors",
     ):
         (checkpoint / name).write_bytes(b"state")
+    (checkpoint / "adapter_config.json").write_text("{}", encoding="utf-8")
     rng_names = (
         ("rng_state.pth",)
         if world_size == 1
