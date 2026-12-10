@@ -186,6 +186,8 @@ def test_compare_summaries_reports_deltas(mixed_results) -> None:
     assert comparison["optimality"]["mean"]["delta"] == pytest.approx(0.01)
     assert comparison["notes"]["gap_direction"] == "lower_is_better"
     assert "in_distribution" in comparison["by_family"]
+    assert "strict_task_valid_response_rate" in comparison["by_family"]["in_distribution"]["rates"]
+    assert "clean_json_rate" in comparison["by_family"]["in_distribution"]["rates"]
 
 
 def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
@@ -287,6 +289,30 @@ def test_run_comparison_rejects_modified_evaluation_artifacts(
         handle.write(" ")
 
     with pytest.raises(EvaluationError, match="artifacts changed"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_rejects_different_source_or_runtime_provenance(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    metadata_path = sft_dir / "evaluation_meta.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["source_fingerprint"] = {"sha256": "different-source", "file_count": 10}
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="source/runtime provenance"):
         run_comparison(
             base_dir,
             sft_dir,
