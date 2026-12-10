@@ -238,6 +238,11 @@ def _validate_resume_provenance(
             "resume checkpoint already reached its configured final optimizer step; "
             "use the completed run artifacts or start a fresh output directory"
         )
+    if config.training.max_steps > 0 and max_steps != config.training.max_steps:
+        raise SFTError(
+            "resume checkpoint max_steps differs from the fixed training schedule "
+            f"(expected {config.training.max_steps}, found {max_steps})"
+        )
 
     config_path = output / "config.json"
     dataset_audit_path = output / "dataset_audit.json"
