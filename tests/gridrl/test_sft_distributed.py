@@ -819,7 +819,7 @@ def test_resume_provenance_rejects_changed_dataset_manifest(tmp_path: Path) -> N
 
 
 def test_resume_provenance_rejects_checkpoint_outside_run_directory(tmp_path: Path) -> None:
-    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    config, output, _checkpoint, manifest = _resume_fixture(tmp_path)
     external_checkpoint = tmp_path / "external-checkpoint"
     external_checkpoint.mkdir()
 
