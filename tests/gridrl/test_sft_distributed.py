@@ -36,6 +36,8 @@ from gridrl.training.sft import (
     _training_acceptance_report,
     batch_fingerprint,
     build_training_arguments,
+    class_balanced_completion_loss,
+    inverse_frequency_class_weights,
     resolve_project_root,
     resolve_training_paths,
     write_rank_zero_json,
@@ -477,9 +479,50 @@ class FakeIdTensor:
 
 
 
+def test_inverse_frequency_class_weights_are_mean_one() -> None:
+    weights = inverse_frequency_class_weights(8, 2)
+    assert weights["feasible"] == pytest.approx(0.625)
+    assert weights["infeasible"] == pytest.approx(2.5)
+    weighted_mean = (8 * weights["feasible"] + 2 * weights["infeasible"]) / 10
+    assert weighted_mean == pytest.approx(1.0)
+
+    with pytest.raises(SFTError, match="at least one feasible and one infeasible"):
+        inverse_frequency_class_weights(10, 0)
+
+
+def test_class_balanced_completion_loss_applies_per_example_weights() -> None:
+    torch = pytest.importorskip("torch")
+
+    logits = torch.tensor(
+        [
+            [[0.0, 12.0, 0.0], [0.0, 0.0, 12.0], [0.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        ],
+        requires_grad=True,
+    )
+    labels = torch.tensor([[-100, 1, 2], [-100, 1, 2]], dtype=torch.long)
+    example_feasible = torch.tensor([True, False])
+
+    loss = class_balanced_completion_loss(
+        logits,
+        labels,
+        example_feasible,
+        feasible_weight=0.5,
+        infeasible_weight=1.5,
+    )
+    expected = 0.75 * torch.log(torch.tensor(3.0))
+    assert torch.allclose(loss, expected, atol=1e-3)
+
+    loss.backward()
+    assert logits.grad is not None
+    assert torch.isfinite(logits.grad).all()
+
+
 def test_loss_recording_separates_training_and_evaluation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from gridrl.training import sft as sft_module
+
     class FakeLoss:
         def __init__(self, value: float) -> None:
             self.value = value
@@ -497,11 +540,6 @@ def test_loss_recording_separates_training_and_evaluation(
         def __init__(self, *args, **kwargs) -> None:
             del args, kwargs
 
-        def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
-            del model, kwargs
-            loss = FakeLoss(inputs["loss"])
-            return (loss, {}) if return_outputs else loss
-
     class FakeCallback:
         pass
 
@@ -510,16 +548,58 @@ def test_loss_recording_separates_training_and_evaluation(
     fake_transformers.TrainerCallback = FakeCallback
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
 
-    LossRecordingTrainer, _ = _trainer_classes()
-    trainer = LossRecordingTrainer()
-    training_model = types.SimpleNamespace(training=True)
-    evaluation_model = types.SimpleNamespace(training=False)
+    calls = []
 
-    trainer.compute_loss(training_model, {"loss": 1.25})
-    trainer.compute_loss(evaluation_model, {"loss": 0.75})
+    def fake_balanced_loss(
+        logits,
+        labels,
+        example_feasible,
+        *,
+        feasible_weight,
+        infeasible_weight,
+    ):
+        calls.append(
+            {
+                "logits": logits,
+                "labels": labels,
+                "example_feasible": example_feasible,
+                "feasible_weight": feasible_weight,
+                "infeasible_weight": infeasible_weight,
+            }
+        )
+        return FakeLoss(float(logits))
+
+    monkeypatch.setattr(sft_module, "class_balanced_completion_loss", fake_balanced_loss)
+
+    class FakeModel:
+        def __init__(self, training: bool, loss_value: float) -> None:
+            self.training = training
+            self.loss_value = loss_value
+
+        def __call__(self, **model_inputs):
+            assert set(model_inputs) == {"input_ids"}
+            return types.SimpleNamespace(logits=self.loss_value)
+
+    LossRecordingTrainer, _ = _trainer_classes()
+    trainer = LossRecordingTrainer(
+        feasible_loss_weight=0.75,
+        infeasible_loss_weight=1.25,
+    )
+
+    trainer.compute_loss(
+        FakeModel(training=True, loss_value=1.25),
+        {"input_ids": [1], "labels": [2], "example_feasible": [True]},
+    )
+    trainer.compute_loss(
+        FakeModel(training=False, loss_value=0.75),
+        {"input_ids": [1], "labels": [2], "example_feasible": [False]},
+    )
 
     assert trainer.training_loss_history == [1.25]
     assert trainer.evaluation_loss_history == [0.75]
+    assert [call["example_feasible"] for call in calls] == [[True], [False]]
+    assert all(call["feasible_weight"] == 0.75 for call in calls)
+    assert all(call["infeasible_weight"] == 1.25 for call in calls)
 
 def test_batch_fingerprint_distinguishes_rank_batches() -> None:
     first = batch_fingerprint({"input_ids": FakeIdTensor([[1, 2, 3]])})
