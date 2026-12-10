@@ -17,6 +17,8 @@ Upload `dist/postrl_phase3_source_v3.zip` as a Kaggle dataset and attach it to t
 
 Create or open a Kaggle notebook using `notebooks/kaggle/postrl-v3.ipynb`. Select **GPU T4 x2** and enable Internet if the base model is not already cached.
 
+Before the version check, the notebook installs `bitsandbytes==0.50.2` only when needed, using `pip --no-deps` so Kaggle's PyTorch/CUDA stack is not modified. Internet access is needed if that package must be downloaded.
+
 The notebook preflight expects:
 
 ```text
@@ -80,7 +82,7 @@ The base-model evaluation is performed on the full 500-example test and 500-exam
 - `OVERWRITE_EVALUATIONS = True`: rebuild evaluations without retraining.
 - `RESET_OUTPUTS = True`: clear the selected artifact directories. When full mode is enabled, both smoke and full artifacts are cleared.
 - `RESET_DATASETS = True`: regenerate the selected dataset directories. When full mode is enabled, both smoke and full datasets are cleared.
-- For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not combine resume with output/data resets or overwrite. Rerun the notebook from the beginning; do not resume a completed run.
+- For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not set this on a completed run or combine resume with output/data resets or overwrite. Rerun the notebook from the beginning; do not resume a completed run.
 
 A pre-v3 `run_complete.json` or evaluation is never considered a valid v3 run because it lives outside the v3 directories and does not share the v3 configuration/data manifest.
 
