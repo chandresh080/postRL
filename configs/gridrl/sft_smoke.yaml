@@ -5,7 +5,7 @@
 # Units: demand/capacity in MW for a one-hour interval, cost in currency/MWh,
 # emissions in kg CO2e/MWh, emissions limit in kg CO2e.
 generator:
-  version: "phase3-sft-smoke-v1"
+  version: "phase3-sft-smoke-v2"
   seed: 20260214
   tolerance: 1.0e-6
 
@@ -30,6 +30,22 @@ generator:
     zero_capacity: 0.07
     infeasible_capacity: 0.09
     infeasible_emissions: 0.09
+
+  # Keep both feasibility classes visible in the tiny smoke train split.
+  split_family_mix:
+    train:
+      feasible: 0.40
+      boundary: 0.05
+      zero_demand: 0.05
+      zero_capacity: 0.05
+      infeasible_capacity: 0.225
+      infeasible_emissions: 0.225
+    ood_test:
+      feasible: 0.65263158
+      boundary: 0.08421053
+      zero_capacity: 0.07368421
+      infeasible_capacity: 0.09473684
+      infeasible_emissions: 0.09473684
 
   # OOD is a joint covariate shift in demand, capacities, costs and emissions.
   # Keep the zero-demand edge case in train/validation, not in the OOD cohort.
