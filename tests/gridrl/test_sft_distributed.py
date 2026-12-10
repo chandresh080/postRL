@@ -429,6 +429,7 @@ def _install_fake_transformers(monkeypatch: pytest.MonkeyPatch) -> type:
             label_names=None,
             load_best_model_at_end=None,
             save_safetensors=None,
+            save_only_model=None,
             use_cpu=None,
             fp16_full_eval=None,
             bf16_full_eval=None,
@@ -465,6 +466,7 @@ def test_training_arguments_enable_nccl_ddp(monkeypatch: pytest.MonkeyPatch) -> 
     assert values["ddp_backend"] == "nccl"
     assert values["eval_strategy"] == "steps"
     assert values["output_dir"].endswith("checkpoints")
+    assert values["save_only_model"] is False
 
 
 class FakeIdTensor:
@@ -910,6 +912,16 @@ def _resume_fixture(tmp_path: Path):
     (checkpoint / "trainer_state.json").write_text(
         json.dumps({"global_step": 1, "max_steps": 2}), encoding="utf-8"
     )
+    for name in (
+        "optimizer.pt",
+        "scheduler.pt",
+        "scaler.pt",
+        "adapter_model.safetensors",
+        "rng_state_0.pth",
+        "rng_state_1.pth",
+    ):
+        (checkpoint / name).write_bytes(b"checkpoint-state")
+    (checkpoint / "adapter_config.json").write_text("{}", encoding="utf-8")
     output.mkdir(parents=True, exist_ok=True)
     (output / "config.json").write_text(
         json.dumps(config.to_dict()), encoding="utf-8"
@@ -942,6 +954,16 @@ def test_resume_provenance_accepts_matching_config_and_dataset(tmp_path: Path) -
     config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
 
     _validate_resume_provenance(output, checkpoint, config, manifest, source, environment)
+
+
+def test_resume_provenance_rejects_missing_optimizer_state(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    (checkpoint / "optimizer.pt").unlink()
+
+    with pytest.raises(SFTError, match="checkpoint is incomplete"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, environment
+        )
 
 
 def test_resume_provenance_rejects_changed_training_config(tmp_path: Path) -> None:

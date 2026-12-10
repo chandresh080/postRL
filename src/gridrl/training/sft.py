@@ -33,6 +33,7 @@ from .config import (
 from .modeling import (
     DependencyError,
     DistributedContext,
+    _checkpoint_has_resume_state,
     checksums_match,
     collect_environment,
     destroy_process_group,
@@ -202,10 +203,24 @@ def _validate_resume_provenance(
         checkpoint_path == checkpoint_root
         or checkpoint_path.parent != checkpoint_root
         or not checkpoint_path.is_dir()
-        or not (checkpoint_path / "trainer_state.json").is_file()
     ):
         raise SFTError(
-            f"resume path is not a complete Trainer checkpoint: {checkpoint_path}"
+            f"resume path is not a direct child of the run checkpoint directory: {checkpoint_path}"
+        )
+    expected_world_size = (
+        config.distributed.world_size if config.distributed.enabled else 1
+    )
+    if not _checkpoint_has_resume_state(
+        checkpoint_path,
+        expected_world_size,
+        require_scaler=config.training.fp16,
+    ):
+        required_state = (
+            "adapter config/weights, optimizer, scheduler, Trainer state, "
+            "per-rank RNG, and FP16 scaler state when FP16 is enabled"
+        )
+        raise SFTError(
+            "resume checkpoint is incomplete: expected " + required_state
         )
 
     suffix = checkpoint_path.name.removeprefix("checkpoint-")
@@ -486,6 +501,7 @@ def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path
         "save_steps": training.save_steps,
         "save_total_limit": training.save_total_limit,
         "save_strategy": "steps",
+        "save_only_model": False,
         "logging_strategy": "steps",
         "dataloader_num_workers": training.dataloader_num_workers,
         "dataloader_pin_memory": True,
@@ -521,6 +537,7 @@ def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path
         "eval_steps",
         "save_steps",
         "save_strategy",
+        "save_only_model",
         "seed",
         "data_seed",
         "remove_unused_columns",
@@ -1330,7 +1347,23 @@ def run_sft(
         if resume_from_checkpoint is not None
         else config.training.resume_from_checkpoint
     )
-    resume = resolve_resume_checkpoint(resume_value, output / "checkpoints")
+    resume_requested = resume_value is True or (
+        isinstance(resume_value, str) and resume_value.strip().lower() == "auto"
+    )
+    resume = resolve_resume_checkpoint(
+        resume_value,
+        output / "checkpoints",
+        expected_world_size=(
+            config.distributed.world_size if config.distributed.enabled else 1
+        ),
+        require_scaler=config.training.fp16,
+    )
+    if resume_requested and resume is None:
+        raise SFTError(
+            "automatic resume was requested, but no checkpoint contains complete "
+            "adapter, optimizer, scheduler, Trainer and per-rank RNG state. "
+            "Use a fresh output directory or RESET_OUTPUTS=True for a new run."
+        )
     if resume is not None and overwrite:
         raise SFTError(
             "overwrite and checkpoint resume are mutually exclusive; resume preserves "
