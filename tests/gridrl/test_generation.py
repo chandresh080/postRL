@@ -139,8 +139,8 @@ def test_writing_and_reading_round_trip(bundle, tmp_path) -> None:
     bundle.write(tmp_path)
     metadata = json.loads((tmp_path / "dataset_meta.json").read_text(encoding="utf-8"))
     manifest = metadata["manifest"]
-    assert manifest["schema_version"] == 1
-    assert manifest["prompt_version"] == "dispatch-cost-v2"
+    assert manifest["schema_version"] == 2
+    assert manifest["prompt_version"] == "dispatch-feasibility-first-v3"
     assert set(manifest["split_files"]) == set(bundle.splits)
     for split_name, records in bundle.splits.items():
         restored = read_jsonl(tmp_path / f"{split_name}.jsonl")
