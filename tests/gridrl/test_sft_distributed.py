@@ -866,10 +866,10 @@ def test_torchrun_command_rejects_invalid_world_size() -> None:
 def _resume_fixture(tmp_path: Path):
     config = load_sft_config(DUAL_CONFIG, mode="smoke")
     output = tmp_path / "run"
-    checkpoint = output / "checkpoints" / "checkpoint-10"
+    checkpoint = output / "checkpoints" / "checkpoint-1"
     checkpoint.mkdir(parents=True)
     (checkpoint / "trainer_state.json").write_text(
-        json.dumps({"global_step": 10, "max_steps": 100}), encoding="utf-8"
+        json.dumps({"global_step": 1, "max_steps": 2}), encoding="utf-8"
     )
     output.mkdir(parents=True, exist_ok=True)
     (output / "config.json").write_text(
@@ -950,6 +950,18 @@ def test_resume_provenance_rejects_changed_runtime_packages(tmp_path: Path) -> N
         )
 
 
+def test_resume_provenance_rejects_checkpoint_max_steps_mismatch(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    (checkpoint / "trainer_state.json").write_text(
+        json.dumps({"global_step": 1, "max_steps": 3}), encoding="utf-8"
+    )
+
+    with pytest.raises(SFTError, match="max_steps differs from the fixed training schedule"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, environment
+        )
+
+
 def test_resume_provenance_rejects_checkpoint_step_mismatch(tmp_path: Path) -> None:
     config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
     (checkpoint / "trainer_state.json").write_text(
@@ -965,7 +977,7 @@ def test_resume_provenance_rejects_checkpoint_step_mismatch(tmp_path: Path) -> N
 def test_resume_provenance_rejects_checkpoint_at_final_step(tmp_path: Path) -> None:
     config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
     (checkpoint / "trainer_state.json").write_text(
-        json.dumps({"global_step": 10, "max_steps": 10}), encoding="utf-8"
+        json.dumps({"global_step": 1, "max_steps": 1}), encoding="utf-8"
     )
 
     with pytest.raises(SFTError, match="already reached its configured final"):
