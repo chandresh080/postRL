@@ -32,6 +32,7 @@ from gridrl.training.modeling import (
 from gridrl.training.sft import (
     SFTError,
     _clear_fresh_training_state,
+    compute_source_fingerprint,
     _resolve_torch_optimizer,
     _trainer_classes,
     _training_acceptance_report,
@@ -658,9 +659,38 @@ def test_training_acceptance_requires_every_ddp_gate() -> None:
             "matches_in_memory_adapter": True,
             "deterministic_reload": True,
         },
+        actual_optimizer_steps=2,
+        expected_optimizer_steps=2,
     )
     assert result["passed"] is True
     assert result["failures"] == []
+
+
+def test_training_acceptance_rejects_incomplete_optimizer_schedule() -> None:
+    config, context, distributed = _valid_acceptance_inputs()
+    result = _training_acceptance_report(
+        config,
+        context,
+        distributed,
+        {"device_map": "cuda:0", "loaded_device": "cuda:0"},
+        {"trainable_parameters": 10, "trainable_tensor_count": 2},
+        [1.5, 1.2],
+        {"all_finite": True, "nonzero_hook_calls": 4},
+        {"l2_norm": 0.1, "changed_parameters": 2},
+        {
+            "config": "adapter_config.json",
+            "weights": ["adapter_model.safetensors"],
+            "weight_bytes": 1024,
+        },
+        {
+            "matches_in_memory_adapter": True,
+            "deterministic_reload": True,
+        },
+        actual_optimizer_steps=1,
+        expected_optimizer_steps=2,
+    )
+    assert result["passed"] is False
+    assert "training_schedule_completed" in result["failures"]
 
 
 def test_training_acceptance_rejects_missing_gradients() -> None:
@@ -789,43 +819,100 @@ def _resume_fixture(tmp_path: Path):
         "config_sha256": "generator-config-hash",
         "split_files": {"train": {"path": "train.jsonl", "sha256": "train-hash"}},
     }
+    source_fingerprint = {"sha256": "source-hash", "file_count": 3}
+    environment = {
+        "python_version": "3.11.18",
+        "cuda_version": "13.0",
+        "packages": {"torch": "2.11.0+cu130", "transformers": "5.20.2"},
+    }
     (output / "dataset_audit.json").write_text(
         json.dumps({"manifest": manifest}), encoding="utf-8"
     )
-    return config, output, checkpoint, manifest
+    (output / "source_fingerprint.json").write_text(
+        json.dumps(source_fingerprint), encoding="utf-8"
+    )
+    (output / "environment.json").write_text(
+        json.dumps(environment), encoding="utf-8"
+    )
+    return config, output, checkpoint, manifest, source_fingerprint, environment
 
 
 def test_resume_provenance_accepts_matching_config_and_dataset(tmp_path: Path) -> None:
-    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
 
-    _validate_resume_provenance(output, checkpoint, config, manifest)
+    _validate_resume_provenance(output, checkpoint, config, manifest, source, environment)
 
 
 def test_resume_provenance_rejects_changed_training_config(tmp_path: Path) -> None:
-    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
     saved = json.loads((output / "config.json").read_text(encoding="utf-8"))
     saved["training"]["learning_rate"] *= 2
     (output / "config.json").write_text(json.dumps(saved), encoding="utf-8")
 
     with pytest.raises(SFTError, match="configuration differs"):
-        _validate_resume_provenance(output, checkpoint, config, manifest)
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, environment
+        )
 
 
 def test_resume_provenance_rejects_changed_dataset_manifest(tmp_path: Path) -> None:
-    config, output, checkpoint, manifest = _resume_fixture(tmp_path)
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
     changed_manifest = {**manifest, "config_sha256": "different-generator-hash"}
 
     with pytest.raises(SFTError, match="dataset manifest differs"):
-        _validate_resume_provenance(output, checkpoint, config, changed_manifest)
+        _validate_resume_provenance(
+            output, checkpoint, config, changed_manifest, source, environment
+        )
+
+
+def test_resume_provenance_rejects_changed_source_fingerprint(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    changed_source = {**source, "sha256": "different-source-hash"}
+
+    with pytest.raises(SFTError, match="source fingerprint differs"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, changed_source, environment
+        )
+
+
+def test_resume_provenance_rejects_changed_runtime_packages(tmp_path: Path) -> None:
+    config, output, checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
+    changed_environment = {
+        **environment,
+        "packages": {**environment["packages"], "transformers": "5.20.3"},
+    }
+
+    with pytest.raises(SFTError, match="runtime environment differs"):
+        _validate_resume_provenance(
+            output, checkpoint, config, manifest, source, changed_environment
+        )
 
 
 def test_resume_provenance_rejects_checkpoint_outside_run_directory(tmp_path: Path) -> None:
-    config, output, _checkpoint, manifest = _resume_fixture(tmp_path)
+    config, output, _checkpoint, manifest, source, environment = _resume_fixture(tmp_path)
     external_checkpoint = tmp_path / "external-checkpoint"
     external_checkpoint.mkdir()
 
     with pytest.raises(SFTError, match="output/checkpoints directory"):
-        _validate_resume_provenance(output, external_checkpoint, config, manifest)
+        _validate_resume_provenance(
+            output, external_checkpoint, config, manifest, source, environment
+        )
+
+
+def test_source_fingerprint_changes_when_training_code_changes(tmp_path: Path) -> None:
+    (tmp_path / "src/gridrl").mkdir(parents=True)
+    (tmp_path / "scripts/gridrl").mkdir(parents=True)
+    (tmp_path / "configs/gridrl").mkdir(parents=True)
+    (tmp_path / "src/gridrl/train.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "scripts/gridrl/train.py").write_text("main()\n", encoding="utf-8")
+    (tmp_path / "configs/gridrl/sft.yaml").write_text("seed: 1\n", encoding="utf-8")
+
+    first = compute_source_fingerprint(tmp_path)
+    (tmp_path / "src/gridrl/train.py").write_text("VALUE = 2\n", encoding="utf-8")
+    second = compute_source_fingerprint(tmp_path)
+
+    assert first["file_count"] == 3
+    assert first["sha256"] != second["sha256"]
 
 def test_fresh_overwrite_clears_old_training_state_but_preserves_launcher_logs(
     tmp_path: Path,
