@@ -17,6 +17,8 @@ Upload `dist/postrl_phase3_source_v3.zip` as a Kaggle dataset and attach it to t
 
 Create or open a Kaggle notebook using `notebooks/kaggle/postrl-v3.ipynb`. Select **GPU T4 x2** and enable Internet if the base model is not already cached.
 
+Before the version check, the notebook installs `bitsandbytes==0.50.2` only when needed, using `pip --no-deps` so Kaggle's PyTorch/CUDA stack is not modified. Internet access is needed if that package must be downloaded.
+
 The notebook preflight expects:
 
 ```text
@@ -50,7 +52,7 @@ The notebook uses isolated paths:
 - Full dataset: `/kaggle/working/postrl_data/dual_full_v3`
 - Full outputs: `/kaggle/working/postrl_artifacts/dual_full_v3`
 
-These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction.
+These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. Completed evaluation reuse additionally checks the exact ordered task IDs and row count in both each split's JSONL file and its summary; partial, reordered or stale evaluations are rejected.
 
 Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 520/128/680 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
@@ -80,7 +82,7 @@ The base-model evaluation is performed on the full 500-example test and 500-exam
 - `OVERWRITE_EVALUATIONS = True`: rebuild evaluations without retraining.
 - `RESET_OUTPUTS = True`: clear the selected artifact directories. When full mode is enabled, both smoke and full artifacts are cleared.
 - `RESET_DATASETS = True`: regenerate the selected dataset directories. When full mode is enabled, both smoke and full datasets are cleared.
-- For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not combine resume with output/data resets or overwrite. Rerun the notebook from the beginning; do not resume a completed run.
+- For an interrupted full run, set `FULL_RESUME_FROM_CHECKPOINT = "auto"`. Do not set this for a completed run, and do not combine resume with output/data resets or overwrite. The notebook rejects a resume request when `run_complete.json` already exists. Rerun the notebook from the beginning.
 
 A pre-v3 `run_complete.json` or evaluation is never considered a valid v3 run because it lives outside the v3 directories and does not share the v3 configuration/data manifest.
 
