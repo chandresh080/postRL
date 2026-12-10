@@ -41,8 +41,10 @@ from .metrics import (
 
 COMPARISON_KEYS = (
     "json_parse_rate",
+    "clean_json_rate",
     "schema_valid_rate",
     "feasibility_accuracy",
+    "strict_task_valid_response_rate",
     "task_valid_response_rate",
     "feasible_task_allocation_valid_rate",
     "false_feasible_claim_rate",
@@ -68,6 +70,7 @@ class ExampleEvaluation:
     correctness: str
     parse_ok: bool
     schema_ok: bool
+    text_is_clean: bool
     allocation_valid: bool
     reason_matches: bool | None
     task_infeasibility_reason: str | None
@@ -94,6 +97,7 @@ class ExampleEvaluation:
             "correctness": self.correctness,
             "parse_ok": self.parse_ok,
             "schema_ok": self.schema_ok,
+            "text_is_clean": self.text_is_clean,
             "allocation_valid": self.allocation_valid,
             "reason_matches": self.reason_matches,
             "task_infeasibility_reason": self.task_infeasibility_reason,
@@ -178,6 +182,33 @@ def _distribution(values: list[float]) -> dict[str, Any]:
     }
 
 
+def file_sha256(path: str | Path) -> str:
+    """Return the SHA-256 digest of one completed evaluation artefact."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def directory_sha256(directory: str | Path) -> str:
+    """Fingerprint a directory by sorted relative paths and exact file bytes."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise EvaluationError(f"artifact directory does not exist: {root}")
+    files: list[Path] = []
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise EvaluationError(f"artifact directory contains a symlink: {path}")
+        if path.is_file():
+            files.append(path)
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        payload = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
 def generate_response(
     model: Any,
     tokenizer: Any,
@@ -254,6 +285,7 @@ def evaluate_split(
                 correctness=validation.correctness.value,
                 parse_ok=validation.parse_ok,
                 schema_ok=validation.schema_ok,
+                text_is_clean=validation.text_is_clean,
                 allocation_valid=validation.allocation_valid,
                 reason_matches=validation.reason_matches,
                 task_infeasibility_reason=validation.task_feasibility.reason,
@@ -287,6 +319,7 @@ def summarise_split(
         raise EvaluationError(f"no evaluation results for split {split!r}")
     parse_ok = sum(1 for item in results if item.parse_ok)
     schema_ok = sum(1 for item in results if item.schema_ok)
+    clean_json = sum(1 for item in results if item.text_is_clean)
     allocation_valid = sum(1 for item in results if item.allocation_valid)
     feasible_claims = sum(1 for item in results if item.predicted_feasible is True)
     infeasible_claims = sum(1 for item in results if item.predicted_feasible is False)
@@ -325,6 +358,23 @@ def summarise_split(
         )
     )
     reason_matches = sum(1 for item in infeasible_tasks if item.reason_matches is True)
+    strict_task_valid_responses = sum(
+        1
+        for item in results
+        if item.text_is_clean
+        and (
+            (
+                item.task_feasible
+                and item.predicted_feasible is True
+                and item.allocation_valid
+            )
+            or (
+                not item.task_feasible
+                and item.predicted_feasible is False
+                and item.reason_matches is True
+            )
+        )
+    )
 
     optimality = summarise_optimality(item.optimality_record() for item in results)
     optimality_successes = optimality.within_tolerance
@@ -365,6 +415,22 @@ def summarise_split(
         family_reason_matches = sum(
             item.reason_matches is True for item in family_infeasible
         )
+        family_strict_valid = sum(
+            (
+                item.text_is_clean
+                and item.task_feasible
+                and item.predicted_feasible is True
+                and item.allocation_valid
+            )
+            or (
+                item.text_is_clean
+                and not item.task_feasible
+                and item.predicted_feasible is False
+                and item.reason_matches is True
+            )
+            for item in members
+        )
+        family_clean_json = sum(item.text_is_clean for item in members)
         family_errors = Counter(
             error for item in members for error in item.error_categories
         )
@@ -374,6 +440,10 @@ def summarise_split(
             "infeasible_task_count": len(family_infeasible),
             "task_valid_response_count": family_valid,
             "task_valid_response_rate": family_valid / len(members),
+            "strict_task_valid_response_count": family_strict_valid,
+            "strict_task_valid_response_rate": family_strict_valid / len(members),
+            "clean_json_count": family_clean_json,
+            "clean_json_rate": family_clean_json / len(members),
             "allocation_valid_rate": (
                 sum(item.allocation_valid for item in members) / len(members)
             ),
@@ -407,6 +477,8 @@ def summarise_split(
         "infeasible_task_count": len(infeasible_tasks),
         "json_parse_count": parse_ok,
         "json_parse_rate": parse_ok / total,
+        "clean_json_count": clean_json,
+        "clean_json_rate": clean_json / total,
         "schema_valid_count": schema_ok,
         "schema_valid_rate": schema_ok / total,
         "allocation_valid_count": allocation_valid,
@@ -420,6 +492,8 @@ def summarise_split(
         "feasibility_accuracy": feasibility_correct / total,
         "task_valid_response_count": task_valid_responses,
         "task_valid_response_rate": task_valid_responses / total,
+        "strict_task_valid_response_count": strict_task_valid_responses,
+        "strict_task_valid_response_rate": strict_task_valid_responses / total,
         "feasible_claim_count": feasible_claims,
         "feasible_claim_rate": feasible_claims / total,
         "infeasible_claim_count": infeasible_claims,
@@ -653,6 +727,10 @@ def run_evaluation(
     else:
         adapter_path = None
 
+    adapter_sha256 = (
+        None if adapter_path is None else directory_sha256(adapter_path)
+    )
+
     dataset_manifest_path = dataset_path / "dataset_meta.json"
     if not dataset_manifest_path.exists():
         raise EvaluationError(f"missing dataset manifest: {dataset_manifest_path}")
@@ -739,7 +817,17 @@ def run_evaluation(
             )
             summaries[split] = summary
 
+        evaluation_artifacts = {
+            split: {
+                "rows_sha256": file_sha256(directory / f"{split}.jsonl"),
+                "summary_sha256": file_sha256(directory / f"{split}_summary.json"),
+            }
+            for split in selected_splits
+        }
         meta = {
+            "evaluation_schema_version": 2,
+            "evaluation_artifacts": evaluation_artifacts,
+            "adapter_sha256": adapter_sha256,
             "config": config.to_dict(),
             "model_label": model_label,
             "model": bundle.to_dict(),
