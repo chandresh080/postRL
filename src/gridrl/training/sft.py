@@ -33,9 +33,9 @@ from .config import (
 from .modeling import (
     DependencyError,
     DistributedContext,
+    _checkpoint_has_resume_state,
     checksums_match,
     collect_environment,
-    _checkpoint_has_resume_state,
     destroy_process_group,
     device_map_for_context,
     distributed_preflight,
