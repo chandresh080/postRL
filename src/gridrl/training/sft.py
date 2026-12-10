@@ -35,6 +35,7 @@ from .modeling import (
     DistributedContext,
     checksums_match,
     collect_environment,
+    _checkpoint_has_resume_state,
     destroy_process_group,
     device_map_for_context,
     distributed_preflight,
@@ -202,10 +203,17 @@ def _validate_resume_provenance(
         checkpoint_path == checkpoint_root
         or checkpoint_path.parent != checkpoint_root
         or not checkpoint_path.is_dir()
-        or not (checkpoint_path / "trainer_state.json").is_file()
     ):
         raise SFTError(
-            f"resume path is not a complete Trainer checkpoint: {checkpoint_path}"
+            f"resume path is not a direct child of the run checkpoint directory: {checkpoint_path}"
+        )
+    expected_world_size = (
+        config.distributed.world_size if config.distributed.enabled else 1
+    )
+    if not _checkpoint_has_resume_state(checkpoint_path, expected_world_size):
+        raise SFTError(
+            "resume checkpoint is incomplete: expected adapter config/weights, "
+            "optimizer, scheduler, Trainer state and RNG state for every rank"
         )
 
     suffix = checkpoint_path.name.removeprefix("checkpoint-")
@@ -486,6 +494,7 @@ def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path
         "save_steps": training.save_steps,
         "save_total_limit": training.save_total_limit,
         "save_strategy": "steps",
+        "save_only_model": False,
         "logging_strategy": "steps",
         "dataloader_num_workers": training.dataloader_num_workers,
         "dataloader_pin_memory": True,
@@ -521,6 +530,7 @@ def build_training_arguments(config: SFTExperimentConfig, output_dir: str | Path
         "eval_steps",
         "save_steps",
         "save_strategy",
+        "save_only_model",
         "seed",
         "data_seed",
         "remove_unused_columns",
@@ -1330,7 +1340,13 @@ def run_sft(
         if resume_from_checkpoint is not None
         else config.training.resume_from_checkpoint
     )
-    resume = resolve_resume_checkpoint(resume_value, output / "checkpoints")
+    resume = resolve_resume_checkpoint(
+        resume_value,
+        output / "checkpoints",
+        expected_world_size=(
+            config.distributed.world_size if config.distributed.enabled else 1
+        ),
+    )
     if resume is not None and overwrite:
         raise SFTError(
             "overwrite and checkpoint resume are mutually exclusive; resume preserves "
