@@ -76,7 +76,7 @@ The data pipeline maintains separate training, validation, test and out-of-distr
 Configuration-level leakage checks are used to prevent equivalent problem instances from appearing across splits.
 
 The evaluation distinguishes between:
-- Syntactically valid responses.
+- Parseable responses and strict-format JSON responses (a valid object wrapped in prose is tracked separately).
 - Schema-valid responses.
 - Constraint-satisfying allocations.
 - Correct feasibility decisions.
