@@ -22,8 +22,8 @@ from gridrl.evaluation.sft_evaluation import (
     run_evaluation,
     summarise_split,
 )
-from gridrl.training.sft import compute_source_fingerprint, runtime_fingerprint
 from gridrl.training.modeling import collect_environment
+from gridrl.training.sft import compute_source_fingerprint, runtime_fingerprint
 
 
 def make_example(
