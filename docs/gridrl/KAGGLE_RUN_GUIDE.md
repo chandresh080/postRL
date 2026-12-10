@@ -17,6 +17,13 @@ Upload `dist/postrl_phase3_source_v3.zip` as a Kaggle dataset and attach it to t
 
 Create or open a Kaggle notebook using `notebooks/kaggle/postrl-v3.ipynb`. Select **GPU T4 x2** and enable Internet if the base model is not already cached.
 
+The notebook uses the dedicated v3 configs: `configs/gridrl/sft_dual_t4_v3.yaml`,
+`configs/gridrl/sft_smoke_v3.yaml` and `configs/gridrl/sft_v3.yaml`. Their saved
+experiment metadata points to the same absolute `dual_smoke_v3` / `dual_full_v3`
+dataset and artifact paths used by the notebook. The generator versions are explicitly
+marked `phase3-sft-smoke-v3` and `phase3-sft-v3`, so manifests and config hashes
+identify these as new datasets rather than legacy v2 runs.
+
 The notebook preflight expects:
 
 ```text
@@ -54,7 +61,12 @@ These paths prevent pre-v3 datasets, adapters and evaluation results from being 
 
 Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 520/128/680 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
-The DDP acceptance check verifies the class-balanced loss objective and positive class weights, two T4 ranks on their assigned devices, distinct first batches, gradient/parameter synchronization, optimiser updates, and deterministic adapter reload. The notebook then evaluates base and SFT on the same smoke tasks and creates a paired comparison.
+The DDP acceptance check verifies the class-balanced loss objective and exact inverse-frequency
+weights, finite nonzero forward/backward and training gradients, a nonzero LoRA parameter
+delta, two T4 ranks on their assigned devices, distinct first batches, gradient/parameter
+synchronization, optimiser updates, and deterministic adapter reload. Base and SFT
+evaluation artifacts are checked against the exact ordered task IDs and task-set hash
+before reuse or acceptance. The notebook then evaluates base and SFT on the same smoke tasks and creates a paired comparison.
 
 **Smoke success proves pipeline execution, not model-quality improvement.**
 
