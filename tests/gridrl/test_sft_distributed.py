@@ -915,6 +915,7 @@ def _resume_fixture(tmp_path: Path):
     for name in (
         "optimizer.pt",
         "scheduler.pt",
+        "scaler.pt",
         "adapter_config.json",
         "adapter_model.safetensors",
         "rng_state_0.pth",
