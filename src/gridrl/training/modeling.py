@@ -1037,28 +1037,51 @@ def reload_adapter_check(
     }
 
 
-def find_latest_checkpoint(parent: str | Path) -> Path | None:
-    """Return the newest checkpoint with a saved Trainer state.
+def _checkpoint_state_is_resumable(checkpoint: Path, expected_step: int) -> bool:
+    """Validate the saved Trainer state before automatic checkpoint selection."""
+    try:
+        state = json.loads(
+            (checkpoint / "trainer_state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(state, dict):
+        return False
+    global_step = state.get("global_step")
+    max_steps = state.get("max_steps")
+    if (
+        type(global_step) is not int
+        or type(max_steps) is not int
+        or global_step != expected_step
+        or global_step <= 0
+        or max_steps <= 0
+        or global_step >= max_steps
+    ):
+        return False
+    return True
 
-    A process can be interrupted while a checkpoint directory is being written.
-    Such a directory may have the largest numeric suffix but is not resumable.
-    Ignore it and fall back to the newest checkpoint that has its completion
-    marker; the provenance validator performs the remaining run-level checks.
+
+def find_latest_checkpoint(parent: str | Path) -> Path | None:
+    """Return the newest checkpoint whose Trainer state is safely resumable.
+
+    A process can be interrupted while a checkpoint directory is being written,
+    leaving a directory with a larger numeric suffix but incomplete or mismatched
+    metadata. A checkpoint at its configured final step is also not an interrupted
+    run; it needs a completion record or a fresh rerun, not automatic continuation.
     """
     directory = Path(parent)
     if not directory.exists():
         return None
     candidates: list[tuple[int, Path]] = []
     for child in directory.iterdir():
-        if (
-            not child.is_dir()
-            or not child.name.startswith("checkpoint-")
-            or not (child / "trainer_state.json").is_file()
-        ):
+        if not child.is_dir() or not child.name.startswith("checkpoint-"):
             continue
         suffix = child.name.removeprefix("checkpoint-")
-        if suffix.isdigit():
-            candidates.append((int(suffix), child))
+        if not suffix.isdigit():
+            continue
+        step = int(suffix)
+        if _checkpoint_state_is_resumable(child, step):
+            candidates.append((step, child))
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]
