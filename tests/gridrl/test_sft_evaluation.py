@@ -16,6 +16,7 @@ from gridrl.evaluation.sft_evaluation import (
     compare_summaries,
     directory_sha256,
     evaluation_directory,
+    file_sha256,
     load_summary,
     run_comparison,
     summarise_split,
@@ -195,25 +196,118 @@ def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
         compare_summaries(base, sft, split="test")
 
 
+def _write_comparison_evaluation(
+    directory: Path,
+    *,
+    model_label: str,
+    mixed_results: list[ExampleEvaluation],
+) -> None:
+    directory.mkdir()
+    manifest_hash = "synthetic-dataset-manifest"
+    artifacts = {}
+    task_rows = [item.to_dict() for item in mixed_results]
+    for split in ("test", "ood_test"):
+        rows = [dict(row, split=split) for row in task_rows]
+        summary = summarise_split(
+            mixed_results,
+            split=split,
+            model_label=model_label,
+            max_new_tokens=192,
+            dataset_manifest_sha256=manifest_hash,
+        )
+        rows_path = directory / f"{split}.jsonl"
+        summary_path = directory / f"{split}_summary.json"
+        rows_path.write_text(
+            "".join(json.dumps(row) + "\\n" for row in rows),
+            encoding="utf-8",
+        )
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        artifacts[split] = {
+            "rows_sha256": file_sha256(rows_path),
+            "summary_sha256": file_sha256(summary_path),
+        }
+
+    metadata = {
+        "evaluation_schema_version": 2,
+        "model_label": model_label,
+        "model": {
+            "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+            "resolved_revision": "a" * 40,
+        },
+        "dataset_manifest_sha256": manifest_hash,
+        "adapter_dir": None,
+        "adapter_sha256": None,
+        "splits": ["test", "ood_test"],
+        "evaluation_artifacts": artifacts,
+    }
+    (directory / "evaluation_meta.json").write_text(
+        json.dumps(metadata), encoding="utf-8"
+    )
+
+
 def test_run_comparison_writes_and_refuses_overwrite(
     tmp_path: Path, mixed_results
 ) -> None:
-    base = summarise_split(mixed_results, split="test", model_label="base", max_new_tokens=192)
-    sft = summarise_split(mixed_results, split="test", model_label="sft", max_new_tokens=192)
     base_dir = tmp_path / "base"
     sft_dir = tmp_path / "sft"
-    for directory, summary in ((base_dir, base), (sft_dir, sft)):
-        directory.mkdir()
-        for split in ("test", "ood_test"):
-            (directory / f"{split}_summary.json").write_text(
-                json.dumps(summary), encoding="utf-8"
-            )
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
     output = tmp_path / "comparison.json"
     comparison = run_comparison(base_dir, sft_dir, output_path=output)
     assert set(comparison["splits"]) == {"test", "ood_test"}
     assert output.exists()
     with pytest.raises(EvaluationError, match="refusing to overwrite"):
         run_comparison(base_dir, sft_dir, output_path=output)
+
+
+def test_run_comparison_rejects_modified_evaluation_artifacts(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    with (sft_dir / "test_summary.json").open("a", encoding="utf-8") as handle:
+        handle.write(" ")
+
+    with pytest.raises(EvaluationError, match="artifacts changed"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_requires_provenance_metadata(
+    tmp_path: Path, mixed_results
+) -> None:
+    summary = summarise_split(
+        mixed_results, split="test", model_label="base", max_new_tokens=192
+    )
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    for directory in (base_dir, sft_dir):
+        directory.mkdir()
+        (directory / "test_summary.json").write_text(
+            json.dumps(summary), encoding="utf-8"
+        )
+        (directory / "test.jsonl").write_text("", encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="metadata is missing"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+            splits=("test",),
+        )
 
 
 def test_load_summary_missing_file(tmp_path: Path) -> None:
