@@ -1038,12 +1038,23 @@ def reload_adapter_check(
 
 
 def find_latest_checkpoint(parent: str | Path) -> Path | None:
+    """Return the newest checkpoint with a saved Trainer state.
+
+    A process can be interrupted while a checkpoint directory is being written.
+    Such a directory may have the largest numeric suffix but is not resumable.
+    Ignore it and fall back to the newest checkpoint that has its completion
+    marker; the provenance validator performs the remaining run-level checks.
+    """
     directory = Path(parent)
     if not directory.exists():
         return None
     candidates: list[tuple[int, Path]] = []
     for child in directory.iterdir():
-        if not child.is_dir() or not child.name.startswith("checkpoint-"):
+        if (
+            not child.is_dir()
+            or not child.name.startswith("checkpoint-")
+            or not (child / "trainer_state.json").is_file()
+        ):
             continue
         suffix = child.name.removeprefix("checkpoint-")
         if suffix.isdigit():
