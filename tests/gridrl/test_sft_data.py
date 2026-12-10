@@ -122,6 +122,18 @@ def test_completion_only_masking(bundle, tokenizer: FakeTokenizer) -> None:
     assert example.labels[example.prompt_tokens :] == example.input_ids[example.prompt_tokens :]
 
 
+
+def test_prompt_and_targets_are_decision_first_and_neutral(bundle) -> None:
+    feasible = next(record for record in bundle.splits["train"] if record.reference.feasible)
+    infeasible = next(record for record in bundle.splits["train"] if not record.reference.feasible)
+    assert feasible.target.startswith('{"feasible":true,"reason":null,"allocation":')
+    assert infeasible.target.startswith('{"feasible":false,"reason":')
+    assert '"feasible": true' not in feasible.prompt
+    assert '"feasible": true' not in infeasible.prompt
+    assert "Capacity margin (total capacity minus demand)" in infeasible.prompt
+    assert "feasibility-first procedure" in infeasible.prompt
+
+
 def test_prompt_must_be_a_prefix_of_full_chat(bundle) -> None:
     record = next(record for record in bundle.splits["train"] if record.reference.feasible)
     with pytest.raises(SFTDataError, match="not a prefix"):
@@ -134,6 +146,7 @@ def test_generated_records_have_valid_targets(bundle) -> None:
     )
     assert build.stats.kept == 5
     assert build.stats.filtered == 0
+    assert build.stats.feasible_count + build.stats.infeasible_count == 5
     for record, example in zip(bundle.splits["train"][:5], build.examples):
         assert example.target == record.target
 
@@ -205,7 +218,7 @@ def test_ensure_dataset_writes_and_checks_manifest(tmp_path: Path) -> None:
     dataset_dir = tmp_path / "dataset"
     first = ensure_dataset(config_path, dataset_dir)
     assert first["generated"] is True
-    assert first["manifest"]["prompt_version"] == "dispatch-cost-v2"
+    assert first["manifest"]["prompt_version"] == "dispatch-feasibility-first-v3"
 
     second = ensure_dataset(config_path, dataset_dir)
     assert second["generated"] is False
@@ -245,13 +258,15 @@ def test_collator_returns_torch_tensors(bundle) -> None:
     from gridrl.training.sft_data import SFTDataCollator
 
     collator = SFTDataCollator(FakeTokenizer(), pad_to_multiple_of=8)
-    batch = collator([example.to_dataset_row() for example in [
+    examples = [
         format_sft_example(FakeTokenizer(), bundle.splits["train"][0], DataSpec()),
-        format_sft_example(FakeTokenizer(), bundle.splits["train"][1], DataSpec()),
-    ]])
-    assert set(batch) == {"input_ids", "attention_mask", "labels"}
+        format_sft_example(FakeTokenizer(), bundle.splits["train"][-1], DataSpec()),
+    ]
+    batch = collator([example.to_dataset_row() for example in examples])
+    assert set(batch) == {"input_ids", "attention_mask", "labels", "example_feasible"}
     assert all(isinstance(value, torch.Tensor) for value in batch.values())
     assert batch["labels"][0, -1].item() == IGNORE_INDEX
+    assert batch["example_feasible"].tolist() == [True, False]
 
 
 def test_ensure_eos_appends_only_when_missing() -> None:
