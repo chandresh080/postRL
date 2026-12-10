@@ -210,16 +210,16 @@ torchrun --standalone --nnodes=1 --nproc-per-node=2 \
   --config configs/gridrl/sft_dual_t4.yaml \
   --mode smoke \
   --project-root /kaggle/working/voltrl_src \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke_v3 \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke_v3 \
   --overwrite
 ```
 
 Run the smoke configuration before attempting full training. It is intended to verify process placement, distributed gradient updates, checkpoint creation and adapter reload.
 
-The Kaggle notebook provides the corresponding end-to-end workflow:
+The Kaggle notebook provides the current Phase 3.1 end-to-end workflow. It starts with a smoke run, isolates generated data and artefacts in `_v3` directories, and refuses to reuse evaluations whose dataset/configuration provenance does not match:
 
-`notebooks/kaggle/voltrl_phase3_sft.ipynb`
+`notebooks/kaggle/postrl-v3.ipynb`
 
 ## Experimental methodology
 
@@ -248,6 +248,7 @@ Reward values are not treated as a substitute for independently measured task pe
 | QLoRA SFT pipeline | Full two-epoch baseline run completed; Phase 3.1 rerun pending |
 | Dual-T4 DDP implementation | Two-T4, 500-step run validated; gradient sync and adapter reload passed |
 | Phase 3.1 feasibility-aware objective | Implemented and CI-tested; fresh Kaggle validation pending |
+| PostRL v3 Kaggle notebook | Added from the previously working v2 execution flow; clean Phase 3.1 implementation and `_v3` data/artifact paths |
 | GRPO training | Planned; blocked on reliable feasibility behaviour |
 | Strict vs permissive GRPO experiments | Planned |
 | Full held-out and OOD comparison | Pending |

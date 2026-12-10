@@ -29,4 +29,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 # Exploratory diagnostics notebook; the maintained Phase 3 notebook is linted.
-extend-exclude = ["notebooks/kaggle/voltrl-v1.ipynb"]
+extend-exclude = [
+    "notebooks/kaggle/voltrl-v1.ipynb",
+    "notebooks/kaggle/postrl-v2.ipynb",
+]
