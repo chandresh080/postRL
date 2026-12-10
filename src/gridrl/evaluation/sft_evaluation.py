@@ -29,6 +29,7 @@ from ..training.modeling import (
     preflight,
     release_model,
 )
+from ..training.sft import compute_source_fingerprint, runtime_fingerprint
 from ..training.sft_data import (
     load_split_records,
     render_chat_prompt_ids,
@@ -749,6 +750,8 @@ def run_evaluation(
         gpu_index=gpu_index,
     )
     environment = collect_environment()
+    source_fingerprint = compute_source_fingerprint(root)
+    runtime_provenance = runtime_fingerprint(environment)
     directory.mkdir(parents=True, exist_ok=True)
     vram: dict[str, Any] = {}
     model = None
@@ -828,6 +831,8 @@ def run_evaluation(
             "evaluation_schema_version": 2,
             "evaluation_artifacts": evaluation_artifacts,
             "adapter_sha256": adapter_sha256,
+            "source_fingerprint": source_fingerprint,
+            "runtime_fingerprint": runtime_provenance,
             "config": config.to_dict(),
             "model_label": model_label,
             "model": bundle.to_dict(),
@@ -984,6 +989,15 @@ def run_comparison(
     ):
         raise EvaluationError(
             "base and SFT evaluations do not use the same dataset manifest"
+        )
+    if (
+        not base_meta.get("source_fingerprint")
+        or base_meta.get("source_fingerprint") != sft_meta.get("source_fingerprint")
+        or not base_meta.get("runtime_fingerprint")
+        or base_meta.get("runtime_fingerprint") != sft_meta.get("runtime_fingerprint")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same source/runtime provenance"
         )
 
     comparison: dict[str, Any] = {
