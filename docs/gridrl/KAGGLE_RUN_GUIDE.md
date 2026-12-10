@@ -19,6 +19,13 @@ Create or open a Kaggle notebook using `notebooks/kaggle/postrl-v3.ipynb`. Selec
 
 Before the version check, the notebook installs `bitsandbytes==0.50.2` only when needed, using `pip --no-deps` so Kaggle's PyTorch/CUDA stack is not modified. Internet access is needed if that package must be downloaded.
 
+The notebook runs with three dedicated v3 configurations: `configs/gridrl/sft_dual_t4_v3.yaml`,
+`configs/gridrl/sft_smoke_v3.yaml` and `configs/gridrl/sft_v3.yaml`. Their saved
+experiment metadata points to the same absolute `dual_smoke_v3` and `dual_full_v3`
+dataset and artifact paths used by the notebook. Generator identities are
+`phase3-sft-smoke-v3` and `phase3-sft-v3`; these produce new manifests and prevent
+a v2 dataset from being silently reused.
+
 The notebook preflight expects:
 
 ```text
@@ -56,7 +63,10 @@ These paths prevent pre-v3 datasets, adapters and evaluation results from being 
 
 Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 520/128/680 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
-The DDP acceptance check verifies the class-balanced loss objective and positive class weights, two T4 ranks on their assigned devices, distinct first batches, gradient/parameter synchronization, optimiser updates, and deterministic adapter reload. The notebook then evaluates base and SFT on the same smoke tasks and creates a paired comparison.
+The DDP acceptance check verifies the class-balanced loss objective and inverse-frequency
+class weights, finite nonzero forward/backward and training gradients, a nonzero LoRA
+parameter delta, two T4 ranks on their assigned devices, distinct first batches,
+gradient/parameter synchronization, optimiser updates, and deterministic adapter reload. The notebook then evaluates base and SFT on the same smoke tasks and creates a paired comparison.
 
 **Smoke success proves pipeline execution, not model-quality improvement.**
 
