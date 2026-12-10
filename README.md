@@ -35,6 +35,12 @@ The base model is fine-tuned using 4-bit quantisation and Low-Rank Adaptation (Q
 - Compute precision: FP16
 - Fine-tuning: LoRA through PEFT
 - Attention implementation: PyTorch SDPA
+- Phase 3.1 objective: completion-only, per-example cross-entropy with inverse-frequency
+  feasibility-class weights
+- Training data: 30% capacity/emissions-infeasible tasks; validation, test and OOD mixes
+  remain separate from that training rebalancing
+- Prompt/target contract: feasibility is the first output field; capacity margin and
+  minimum-emissions screens are made explicit before allocation construction
 
 ### 2. Reinforcement learning
 
@@ -75,6 +81,8 @@ The evaluation distinguishes between:
 - Constraint-satisfying allocations.
 - Correct feasibility decisions.
 - Allocation quality relative to a reference solution.
+- Per-family results for feasible, boundary, zero-demand/zero-capacity,
+  capacity-infeasible and emissions-infeasible tasks.
 
 This distinction matters: a response can be valid JSON and still represent an infeasible allocation.
 
@@ -106,7 +114,15 @@ The effective batch size is:
 
 The repository also retains a single-GPU configuration.
 
-**Validation status:** The distributed training implementation and CPU regression tests are in place. Actual two-GPU execution, gradient synchronisation and GPU memory measurements still require validation on the target Kaggle environment. No distributed performance or training-quality results are claimed yet.
+**Validation status:** A two-T4 Kaggle baseline run completed two epochs (500 optimizer
+steps). Both ranks passed gradient/parameter synchronization checks, and adapter
+serialization/reload passed. On the 500-example in-distribution test set, task-valid
+responses increased from 7.6% (base) to 49.2% (SFT); on the 500-example OOD set, they
+increased from 0.2% to 10.2%. However, the baseline SFT model still declared every
+infeasible test and OOD example feasible. This failure motivated Phase 3.1's new
+feasibility-first prompt, rebalanced data and class-balanced loss. The Phase 3.1
+objective has passed repository CI; its fresh Kaggle smoke/full evaluation is still
+pending. These are observed baseline measurements, not Phase 3.1 results.
 
 ## Repository structure
 
@@ -228,10 +244,11 @@ Reward values are not treated as a substitute for independently measured task pe
 | Data generation and split validation | Implemented |
 | Independent constraint validator | Implemented |
 | Constraint-aware reward functions | Implemented |
-| Base-model evaluation | Smoke evaluation completed |
-| QLoRA SFT pipeline | Implemented |
-| Dual-T4 DDP implementation | Implemented; GPU validation pending |
-| GRPO training | Planned |
+| Base-model evaluation | Full 500-example test and 500-example OOD baseline evaluated |
+| QLoRA SFT pipeline | Full two-epoch baseline run completed; Phase 3.1 rerun pending |
+| Dual-T4 DDP implementation | Two-T4, 500-step run validated; gradient sync and adapter reload passed |
+| Phase 3.1 feasibility-aware objective | Implemented and CI-tested; fresh Kaggle validation pending |
+| GRPO training | Planned; blocked on reliable feasibility behaviour |
 | Strict vs permissive GRPO experiments | Planned |
 | Full held-out and OOD comparison | Pending |
 
