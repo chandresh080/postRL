@@ -113,11 +113,79 @@ def resolve_training_paths(
     return dataset_config_path, resolved_dataset, resolved_output
 
 
+def compute_source_fingerprint(project_root: str | Path) -> dict[str, Any]:
+    """Hash the code/config inputs that determine a training run.
+
+    Generated data and run outputs are intentionally excluded. Including the
+    source paths as well as their bytes makes additions, removals and edits
+    invalidate checkpoint reuse.
+    """
+    root = Path(project_root).resolve()
+    selected: list[Path] = []
+    for directory, suffixes in (
+        ("src", {".py"}),
+        ("scripts", {".py"}),
+        ("configs", {".yaml", ".yml"}),
+    ):
+        base = root / directory
+        if not base.is_dir():
+            raise SFTError(f"training source directory is missing: {base}")
+        for path in base.rglob("*"):
+            if path.is_symlink():
+                raise SFTError(f"training source tree contains a symlink: {path}")
+            if path.is_file() and path.suffix.lower() in suffixes:
+                selected.append(path)
+
+    for relative in (
+        "pyproject.toml",
+        "requirements-gridrl-sft.txt",
+        "notebooks/kaggle/postrl-v3.ipynb",
+    ):
+        path = root / relative
+        if path.is_symlink():
+            raise SFTError(f"training source tree contains a symlink: {path}")
+        if path.is_file():
+            selected.append(path)
+
+    selected = sorted(set(selected), key=lambda path: path.relative_to(root).as_posix())
+    if not selected:
+        raise SFTError(f"no fingerprintable training source files found under {root}")
+
+    digest = hashlib.sha256()
+    for path in selected:
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        payload = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+
+    return {"sha256": digest.hexdigest(), "file_count": len(selected)}
+
+
+def runtime_fingerprint(environment: Mapping[str, Any]) -> dict[str, Any]:
+    """Select runtime fields that must remain identical when resuming a run."""
+    packages = environment.get("packages")
+    if not isinstance(packages, Mapping):
+        raise SFTError("runtime package provenance is missing")
+    return {
+        "python_version": environment.get("python_version"),
+        "platform": environment.get("platform"),
+        "cuda_available": environment.get("cuda_available"),
+        "cuda_version": environment.get("cuda_version"),
+        "cudnn_version": environment.get("cudnn_version"),
+        "gpu_count": environment.get("gpu_count"),
+        "packages": dict(packages),
+    }
+
+
 def _validate_resume_provenance(
     output_dir: str | Path,
     checkpoint: str | Path,
     config: SFTExperimentConfig,
     dataset_manifest: Mapping[str, Any],
+    source_fingerprint: Mapping[str, Any],
+    environment: Mapping[str, Any],
 ) -> None:
     """Refuse to resume a checkpoint under different config or dataset provenance."""
     output = Path(output_dir).resolve()
@@ -140,12 +208,71 @@ def _validate_resume_provenance(
             f"resume path is not a complete Trainer checkpoint: {checkpoint_path}"
         )
 
+    suffix = checkpoint_path.name.removeprefix("checkpoint-")
+    try:
+        checkpoint_step = int(suffix)
+        trainer_state = json.loads(
+            (checkpoint_path / "trainer_state.json").read_text(encoding="utf-8")
+        )
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise SFTError(
+            f"resume checkpoint has invalid step metadata: {checkpoint_path}"
+        ) from exc
+    if not isinstance(trainer_state, dict):
+        raise SFTError("resume checkpoint trainer_state.json is not an object")
+    global_step = trainer_state.get("global_step")
+    max_steps = trainer_state.get("max_steps")
+    if (
+        type(global_step) is not int
+        or type(max_steps) is not int
+        or global_step != checkpoint_step
+        or global_step <= 0
+        or max_steps <= 0
+    ):
+        raise SFTError(
+            "resume checkpoint trainer state does not match its directory step "
+            f"or has an invalid training schedule: {checkpoint_path}"
+        )
+    if global_step >= max_steps:
+        raise SFTError(
+            "resume checkpoint already reached its configured final optimizer step; "
+            "use the completed run artifacts or start a fresh output directory"
+        )
+    if config.training.max_steps > 0 and max_steps != config.training.max_steps:
+        raise SFTError(
+            "resume checkpoint max_steps differs from the fixed training schedule "
+            f"(expected {config.training.max_steps}, found {max_steps})"
+        )
+
     config_path = output / "config.json"
     dataset_audit_path = output / "dataset_audit.json"
-    if not config_path.is_file() or not dataset_audit_path.is_file():
+    source_path = output / "source_fingerprint.json"
+    environment_path = output / "environment.json"
+    if not all(path.is_file() for path in (
+        config_path, dataset_audit_path, source_path, environment_path
+    )):
         raise SFTError(
-            "cannot verify checkpoint provenance: the previous config.json or "
-            "dataset_audit.json is missing; use a fresh output directory"
+            "cannot verify checkpoint provenance: config, dataset, source or "
+            "runtime metadata is missing; use a fresh output directory"
+        )
+
+    saved_source = json.loads(source_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(saved_source, Mapping)
+        or dict(saved_source) != dict(source_fingerprint)
+    ):
+        raise SFTError(
+            "checkpoint source fingerprint differs from the current code/config; "
+            "resume only with the original source archive or use a fresh output directory"
+        )
+
+    saved_environment = json.loads(environment_path.read_text(encoding="utf-8"))
+    if not isinstance(saved_environment, Mapping) or (
+        runtime_fingerprint(saved_environment) != runtime_fingerprint(environment)
+    ):
+        raise SFTError(
+            "checkpoint runtime environment differs from the original run; "
+            "restore the original Python/CUDA/package versions or use a fresh output directory"
         )
 
     saved_config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -214,6 +341,7 @@ def _clear_fresh_training_state(output_dir: str | Path) -> None:
         "environment.json",
         "hardware.json",
         "dataset_audit.json",
+        "source_fingerprint.json",
         "data_stats.json",
         "distributed.json",
         "lora_report.json",
@@ -770,6 +898,13 @@ def _distributed_audit_callback() -> Any:
             ranks = gather_checksums(final)
             self.rank_report["final_parameter_checksum"] = final
             self.rank_report["final_parameter_checksums_match"] = checksums_match(ranks)
+            final_step = int(getattr(state, "global_step", 0))
+            _append_final_parameter_event(
+                self.parameter_checksums,
+                final,
+                ranks,
+                final_step,
+            )
             if torch.cuda.is_available():
                 self.rank_report["peak_allocated_bytes"] = int(
                     torch.cuda.max_memory_allocated(self.context.local_rank)
@@ -795,6 +930,26 @@ def _checksum_interval(config: SFTExperimentConfig) -> int:
         return 1
     return max(1, config.training.logging_steps)
 
+
+
+def _append_final_parameter_event(
+    parameter_checksums: list[dict[str, Any]],
+    final_checksum: Mapping[str, Any],
+    rank_checksums: list[Mapping[str, Any]],
+    global_step: int,
+) -> None:
+    """Ensure the final optimizer step has a synchronised parameter snapshot."""
+    if parameter_checksums and parameter_checksums[-1].get("global_step") == global_step:
+        return
+    parameter_checksums.append(
+        {
+            "global_step": global_step,
+            "parameters": dict(final_checksum),
+            "rank_checksums": [dict(item) for item in rank_checksums],
+            "synchronised": checksums_match(rank_checksums),
+            "final_step": True,
+        }
+    )
 
 
 def _rank_zero_call(
@@ -833,6 +988,8 @@ def _training_acceptance_report(
     parameter_delta: Mapping[str, Any],
     adapter_files: Mapping[str, Any],
     reload_report: Mapping[str, Any],
+    actual_optimizer_steps: int,
+    expected_optimizer_steps: int,
 ) -> dict[str, Any]:
     """Evaluate hard gates before a training run can be marked complete."""
     checks: dict[str, dict[str, Any]] = {}
@@ -857,6 +1014,15 @@ def _training_acceptance_report(
         (
             f"expected {config.distributed.effective_batch_size}, observed "
             f"{distributed_report.get('effective_global_batch_size')}"
+        ),
+    )
+    record(
+        "training_schedule_completed",
+        expected_optimizer_steps > 0
+        and actual_optimizer_steps == expected_optimizer_steps,
+        (
+            f"expected Trainer optimizer steps={expected_optimizer_steps}, "
+            f"observed={actual_optimizer_steps}"
         ),
     )
 
@@ -884,7 +1050,13 @@ def _training_acceptance_report(
         f"distinct first batches: {distributed_report.get('rank_first_batches_distinct')}",
     )
 
-    required_steps = max(2, config.training.max_steps) if config.training.max_steps > 0 else 2
+    # Smoke mode needs two explicit optimizer updates. Full mode may resume
+    # with only one update left; its exact global schedule is checked separately.
+    required_steps = (
+        max(2, config.training.max_steps)
+        if 0 < config.training.max_steps <= 8
+        else 1
+    )
     replica_parameter_counts: list[int] = []
     for rank_index, report in enumerate(rank_reports):
         rank = report.get("rank")
@@ -1136,6 +1308,7 @@ def run_sft(
     """
     config = load_sft_config(config_path, mode=mode)
     root = resolve_project_root(config_path, project_root)
+    source_fingerprint = compute_source_fingerprint(root)
     dataset_config_path, dataset_path, configured_output = resolve_training_paths(
         config,
         root,
@@ -1205,6 +1378,11 @@ def run_sft(
             _write_json(
                 output / "hardware.json", hardware.to_dict(), overwrite=allow_rewrite
             )
+            _write_json(
+                output / "source_fingerprint.json",
+                source_fingerprint,
+                overwrite=allow_rewrite,
+            )
 
         def audit_dataset() -> dict[str, Any]:
             report = ensure_dataset(
@@ -1216,6 +1394,8 @@ def run_sft(
                     resume,
                     config,
                     report["manifest"],
+                    source_fingerprint,
+                    environment,
                 )
             _write_json(
                 output / "dataset_audit.json", report, overwrite=allow_rewrite
@@ -1334,6 +1514,8 @@ def run_sft(
             )
         vram["training"] = stage
         training_seconds = time.perf_counter() - started
+        actual_optimizer_steps = int(trainer.state.global_step)
+        expected_optimizer_steps = int(trainer.state.max_steps)
 
         with measure_vram("validation_loss") as stage:
             validation_metrics = trainer.evaluate()
@@ -1354,6 +1536,8 @@ def run_sft(
             "distributed": config.distributed.to_dict(),
             "hardware": hardware.to_dict(),
             "parameter_delta": delta,
+            "source_fingerprint": source_fingerprint,
+            "runtime_fingerprint": runtime_fingerprint(environment),
         }
         def save_and_reload_adapter() -> dict[str, Any]:
             with measure_vram("adapter_save") as stage:
@@ -1429,6 +1613,8 @@ def run_sft(
             delta,
             adapter_files,
             reload_report,
+            actual_optimizer_steps,
+            expected_optimizer_steps,
         )
         if not acceptance["passed"]:
             failure_payload = {
@@ -1461,6 +1647,7 @@ def run_sft(
             "model": bundle.to_dict(),
             "hardware": hardware.to_dict(),
             "environment": environment,
+            "source_fingerprint": source_fingerprint,
             "dataset": {
                 "config": str(dataset_config_path),
                 "dir": str(dataset_path),
@@ -1476,6 +1663,9 @@ def run_sft(
             "training": {
                 "seconds": training_seconds,
                 "metrics": dict(train_output.metrics),
+                "optimizer_steps": actual_optimizer_steps,
+                "expected_optimizer_steps": expected_optimizer_steps,
+                "source_fingerprint": source_fingerprint,
                 "log_history": list(trainer.state.log_history),
                 "losses": trainer.training_loss_history,
                 "evaluation_losses": trainer.evaluation_loss_history,

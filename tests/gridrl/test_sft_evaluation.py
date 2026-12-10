@@ -14,11 +14,16 @@ from gridrl.evaluation.sft_evaluation import (
     EvaluationError,
     ExampleEvaluation,
     compare_summaries,
+    directory_sha256,
     evaluation_directory,
+    file_sha256,
     load_summary,
     run_comparison,
+    run_evaluation,
     summarise_split,
 )
+from gridrl.training.modeling import collect_environment
+from gridrl.training.sft import compute_source_fingerprint, runtime_fingerprint
 
 
 def make_example(
@@ -42,6 +47,7 @@ def make_example(
         correctness=validation.correctness.value,
         parse_ok=validation.parse_ok,
         schema_ok=validation.schema_ok,
+        text_is_clean=validation.text_is_clean,
         allocation_valid=validation.allocation_valid,
         reason_matches=validation.reason_matches,
         task_infeasibility_reason=validation.task_feasibility.reason,
@@ -100,6 +106,7 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["feasible_task_count"] == 3
     assert summary["infeasible_task_count"] == 1
     assert summary["json_parse_rate"] == 0.75
+    assert summary["clean_json_rate"] == 0.75
     assert summary["schema_valid_rate"] == 0.75
     assert summary["allocation_valid_rate"] == 0.25
     assert summary["feasible_claim_rate"] == 0.5
@@ -111,6 +118,7 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     assert summary["false_claim_rate"] == 0.5
     assert summary["feasibility_accuracy"] == 0.25
     assert summary["task_valid_response_rate"] == 0.25
+    assert summary["strict_task_valid_response_rate"] == 0.25
     assert summary["feasible_task_allocation_valid_rate"] == pytest.approx(1 / 3)
     assert summary["infeasibility_reason_accuracy"] == 0.0
     assert summary["optimality_success_rate"] == pytest.approx(1 / 3)
@@ -134,6 +142,92 @@ def test_summary_reports_all_requested_rates(mixed_results) -> None:
     }
 
 
+def test_run_evaluation_rejects_adapter_from_different_source(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (adapter / "adapter_metadata.json").write_text(
+        json.dumps({
+            "model": {
+                "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+                "resolved_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+            },
+            "source_fingerprint": {"sha256": "old-source", "file_count": 10},
+            "runtime_fingerprint": {},
+        }),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(EvaluationError, match="source fingerprint differs"):
+        run_evaluation(
+            "configs/gridrl/sft_dual_t4_v3.yaml",
+            model_label="sft",
+            mode="smoke",
+            adapter_dir=adapter,
+        )
+
+
+def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    project_root = Path("configs/gridrl/sft_dual_t4_v3.yaml").resolve().parents[2]
+    current_source = compute_source_fingerprint(project_root)
+    runtime = runtime_fingerprint(collect_environment())
+    changed_runtime = {
+        **runtime,
+        "packages": {**runtime["packages"], "transformers": "0.0.invalid"},
+    }
+    (adapter / "adapter_metadata.json").write_text(
+        json.dumps({
+            "model": {
+                "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+                "resolved_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+            },
+            "source_fingerprint": current_source,
+            "runtime_fingerprint": changed_runtime,
+        }),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(EvaluationError, match="runtime fingerprint differs"):
+        run_evaluation(
+            "configs/gridrl/sft_dual_t4_v3.yaml",
+            model_label="sft",
+            mode="smoke",
+            adapter_dir=adapter,
+        )
+
+
+def test_parseable_prose_is_not_counted_as_clean_json(task_factory, responses) -> None:
+    task = task_factory(task_id="strict-json")
+    reference = solve(task)
+    payload = responses.from_allocation(reference.allocation)
+    result = make_example(task, f"Here is the result: {payload}")
+
+    assert result.parse_ok is True
+    assert result.schema_ok is True
+    assert result.text_is_clean is False
+
+    summary = summarise_split(
+        [result], split="test", model_label="sft", max_new_tokens=192
+    )
+    assert summary["task_valid_response_rate"] == 1.0
+    assert summary["clean_json_rate"] == 0.0
+    assert summary["strict_task_valid_response_rate"] == 0.0
+
+
+def test_directory_sha256_is_deterministic_and_content_sensitive(tmp_path: Path) -> None:
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "nested/adapter.safetensors").write_bytes(b"adapter-v1")
+    first = directory_sha256(tmp_path)
+    assert first == directory_sha256(tmp_path)
+
+    (tmp_path / "nested/adapter.safetensors").write_bytes(b"adapter-v2")
+    assert first != directory_sha256(tmp_path)
+
+
 def test_empty_results_are_rejected() -> None:
     with pytest.raises(EvaluationError, match="no evaluation results"):
         summarise_split([], split="test", model_label="base", max_new_tokens=192)
@@ -152,6 +246,8 @@ def test_compare_summaries_reports_deltas(mixed_results) -> None:
     assert comparison["optimality"]["mean"]["delta"] == pytest.approx(0.01)
     assert comparison["notes"]["gap_direction"] == "lower_is_better"
     assert "in_distribution" in comparison["by_family"]
+    assert "strict_task_valid_response_rate" in comparison["by_family"]["in_distribution"]["rates"]
+    assert "clean_json_rate" in comparison["by_family"]["in_distribution"]["rates"]
 
 
 def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
@@ -162,25 +258,181 @@ def test_compare_summaries_rejects_different_task_sets(mixed_results) -> None:
         compare_summaries(base, sft, split="test")
 
 
+def _write_comparison_evaluation(
+    directory: Path,
+    *,
+    model_label: str,
+    mixed_results: list[ExampleEvaluation],
+) -> None:
+    directory.mkdir()
+    manifest_hash = "synthetic-dataset-manifest"
+    artifacts = {}
+    source_root = directory.parent / "source_root"
+    for folder in ("src/gridrl", "scripts/gridrl", "configs/gridrl"):
+        (source_root / folder).mkdir(parents=True, exist_ok=True)
+    (source_root / "src/gridrl/train.py").write_text(
+        "VALUE = 1\\n", encoding="utf-8"
+    )
+    (source_root / "scripts/gridrl/train.py").write_text(
+        "main()\\n", encoding="utf-8"
+    )
+    (source_root / "configs/gridrl/sft.yaml").write_text(
+        "seed: 1\\n", encoding="utf-8"
+    )
+    source_provenance = compute_source_fingerprint(source_root)
+    runtime_provenance = runtime_fingerprint(collect_environment())
+    task_rows = [item.to_dict() for item in mixed_results]
+    for split in ("test", "ood_test"):
+        rows = [dict(row, split=split) for row in task_rows]
+        summary = summarise_split(
+            mixed_results,
+            split=split,
+            model_label=model_label,
+            max_new_tokens=192,
+            dataset_manifest_sha256=manifest_hash,
+        )
+        rows_path = directory / f"{split}.jsonl"
+        summary_path = directory / f"{split}_summary.json"
+        rows_path.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        artifacts[split] = {
+            "rows_sha256": file_sha256(rows_path),
+            "summary_sha256": file_sha256(summary_path),
+        }
+
+    metadata = {
+        "evaluation_schema_version": 2,
+        "model_label": model_label,
+        "model": {
+            "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+            "resolved_revision": "a" * 40,
+        },
+        "dataset_manifest_sha256": manifest_hash,
+        "source_fingerprint": source_provenance,
+        "runtime_fingerprint": runtime_provenance,
+        "project_root": str(source_root),
+        "adapter_dir": None,
+        "adapter_sha256": None,
+        "splits": ["test", "ood_test"],
+        "evaluation_artifacts": artifacts,
+    }
+    (directory / "evaluation_meta.json").write_text(
+        json.dumps(metadata), encoding="utf-8"
+    )
+
+
 def test_run_comparison_writes_and_refuses_overwrite(
     tmp_path: Path, mixed_results
 ) -> None:
-    base = summarise_split(mixed_results, split="test", model_label="base", max_new_tokens=192)
-    sft = summarise_split(mixed_results, split="test", model_label="sft", max_new_tokens=192)
     base_dir = tmp_path / "base"
     sft_dir = tmp_path / "sft"
-    for directory, summary in ((base_dir, base), (sft_dir, sft)):
-        directory.mkdir()
-        for split in ("test", "ood_test"):
-            (directory / f"{split}_summary.json").write_text(
-                json.dumps(summary), encoding="utf-8"
-            )
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
     output = tmp_path / "comparison.json"
     comparison = run_comparison(base_dir, sft_dir, output_path=output)
     assert set(comparison["splits"]) == {"test", "ood_test"}
     assert output.exists()
     with pytest.raises(EvaluationError, match="refusing to overwrite"):
         run_comparison(base_dir, sft_dir, output_path=output)
+
+
+def test_run_comparison_rejects_modified_evaluation_artifacts(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    with (sft_dir / "test_summary.json").open("a", encoding="utf-8") as handle:
+        handle.write(" ")
+
+    with pytest.raises(EvaluationError, match="artifacts changed"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_rejects_changed_source_tree(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    source_file = tmp_path / "source_root" / "src/gridrl/train.py"
+    source_file.write_text("VALUE = 2\\n", encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="current source tree/runtime"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_rejects_different_source_or_runtime_provenance(
+    tmp_path: Path, mixed_results
+) -> None:
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    _write_comparison_evaluation(
+        base_dir, model_label="base", mixed_results=mixed_results
+    )
+    _write_comparison_evaluation(
+        sft_dir, model_label="sft", mixed_results=mixed_results
+    )
+    metadata_path = sft_dir / "evaluation_meta.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["source_fingerprint"] = {"sha256": "different-source", "file_count": 10}
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="source/runtime provenance"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+        )
+
+
+def test_run_comparison_requires_provenance_metadata(
+    tmp_path: Path, mixed_results
+) -> None:
+    summary = summarise_split(
+        mixed_results, split="test", model_label="base", max_new_tokens=192
+    )
+    base_dir = tmp_path / "base"
+    sft_dir = tmp_path / "sft"
+    for directory in (base_dir, sft_dir):
+        directory.mkdir()
+        (directory / "test_summary.json").write_text(
+            json.dumps(summary), encoding="utf-8"
+        )
+        (directory / "test.jsonl").write_text("", encoding="utf-8")
+
+    with pytest.raises(EvaluationError, match="metadata is missing"):
+        run_comparison(
+            base_dir,
+            sft_dir,
+            output_path=tmp_path / "comparison.json",
+            splits=("test",),
+        )
 
 
 def test_load_summary_missing_file(tmp_path: Path) -> None:

@@ -29,6 +29,7 @@ from ..training.modeling import (
     preflight,
     release_model,
 )
+from ..training.sft import compute_source_fingerprint, runtime_fingerprint
 from ..training.sft_data import (
     load_split_records,
     render_chat_prompt_ids,
@@ -41,8 +42,10 @@ from .metrics import (
 
 COMPARISON_KEYS = (
     "json_parse_rate",
+    "clean_json_rate",
     "schema_valid_rate",
     "feasibility_accuracy",
+    "strict_task_valid_response_rate",
     "task_valid_response_rate",
     "feasible_task_allocation_valid_rate",
     "false_feasible_claim_rate",
@@ -68,6 +71,7 @@ class ExampleEvaluation:
     correctness: str
     parse_ok: bool
     schema_ok: bool
+    text_is_clean: bool
     allocation_valid: bool
     reason_matches: bool | None
     task_infeasibility_reason: str | None
@@ -94,6 +98,7 @@ class ExampleEvaluation:
             "correctness": self.correctness,
             "parse_ok": self.parse_ok,
             "schema_ok": self.schema_ok,
+            "text_is_clean": self.text_is_clean,
             "allocation_valid": self.allocation_valid,
             "reason_matches": self.reason_matches,
             "task_infeasibility_reason": self.task_infeasibility_reason,
@@ -178,6 +183,33 @@ def _distribution(values: list[float]) -> dict[str, Any]:
     }
 
 
+def file_sha256(path: str | Path) -> str:
+    """Return the SHA-256 digest of one completed evaluation artefact."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def directory_sha256(directory: str | Path) -> str:
+    """Fingerprint a directory by sorted relative paths and exact file bytes."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise EvaluationError(f"artifact directory does not exist: {root}")
+    files: list[Path] = []
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise EvaluationError(f"artifact directory contains a symlink: {path}")
+        if path.is_file():
+            files.append(path)
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        payload = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
 def generate_response(
     model: Any,
     tokenizer: Any,
@@ -254,6 +286,7 @@ def evaluate_split(
                 correctness=validation.correctness.value,
                 parse_ok=validation.parse_ok,
                 schema_ok=validation.schema_ok,
+                text_is_clean=validation.text_is_clean,
                 allocation_valid=validation.allocation_valid,
                 reason_matches=validation.reason_matches,
                 task_infeasibility_reason=validation.task_feasibility.reason,
@@ -287,6 +320,7 @@ def summarise_split(
         raise EvaluationError(f"no evaluation results for split {split!r}")
     parse_ok = sum(1 for item in results if item.parse_ok)
     schema_ok = sum(1 for item in results if item.schema_ok)
+    clean_json = sum(1 for item in results if item.text_is_clean)
     allocation_valid = sum(1 for item in results if item.allocation_valid)
     feasible_claims = sum(1 for item in results if item.predicted_feasible is True)
     infeasible_claims = sum(1 for item in results if item.predicted_feasible is False)
@@ -325,6 +359,23 @@ def summarise_split(
         )
     )
     reason_matches = sum(1 for item in infeasible_tasks if item.reason_matches is True)
+    strict_task_valid_responses = sum(
+        1
+        for item in results
+        if item.text_is_clean
+        and (
+            (
+                item.task_feasible
+                and item.predicted_feasible is True
+                and item.allocation_valid
+            )
+            or (
+                not item.task_feasible
+                and item.predicted_feasible is False
+                and item.reason_matches is True
+            )
+        )
+    )
 
     optimality = summarise_optimality(item.optimality_record() for item in results)
     optimality_successes = optimality.within_tolerance
@@ -365,6 +416,22 @@ def summarise_split(
         family_reason_matches = sum(
             item.reason_matches is True for item in family_infeasible
         )
+        family_strict_valid = sum(
+            (
+                item.text_is_clean
+                and item.task_feasible
+                and item.predicted_feasible is True
+                and item.allocation_valid
+            )
+            or (
+                item.text_is_clean
+                and not item.task_feasible
+                and item.predicted_feasible is False
+                and item.reason_matches is True
+            )
+            for item in members
+        )
+        family_clean_json = sum(item.text_is_clean for item in members)
         family_errors = Counter(
             error for item in members for error in item.error_categories
         )
@@ -374,6 +441,10 @@ def summarise_split(
             "infeasible_task_count": len(family_infeasible),
             "task_valid_response_count": family_valid,
             "task_valid_response_rate": family_valid / len(members),
+            "strict_task_valid_response_count": family_strict_valid,
+            "strict_task_valid_response_rate": family_strict_valid / len(members),
+            "clean_json_count": family_clean_json,
+            "clean_json_rate": family_clean_json / len(members),
             "allocation_valid_rate": (
                 sum(item.allocation_valid for item in members) / len(members)
             ),
@@ -407,6 +478,8 @@ def summarise_split(
         "infeasible_task_count": len(infeasible_tasks),
         "json_parse_count": parse_ok,
         "json_parse_rate": parse_ok / total,
+        "clean_json_count": clean_json,
+        "clean_json_rate": clean_json / total,
         "schema_valid_count": schema_ok,
         "schema_valid_rate": schema_ok / total,
         "allocation_valid_count": allocation_valid,
@@ -420,6 +493,8 @@ def summarise_split(
         "feasibility_accuracy": feasibility_correct / total,
         "task_valid_response_count": task_valid_responses,
         "task_valid_response_rate": task_valid_responses / total,
+        "strict_task_valid_response_count": strict_task_valid_responses,
+        "strict_task_valid_response_rate": strict_task_valid_responses / total,
         "feasible_claim_count": feasible_claims,
         "feasible_claim_rate": feasible_claims / total,
         "infeasible_claim_count": infeasible_claims,
@@ -453,7 +528,7 @@ def summarise_split(
         ),
         "task_ids": [item.task_id for item in results],
         "task_set_sha256": hashlib.sha256(
-            "\\n".join(item.task_id for item in results).encode("utf-8")
+            "\n".join(item.task_id for item in results).encode("utf-8")
         ).hexdigest(),
         "correctness_counts": dict(sorted(correctness_counts.items())),
         "optimality": optimality.to_dict(),
@@ -531,6 +606,8 @@ def compare_summaries(
         comparison["by_family"] = {}
         family_rate_keys = (
             "task_valid_response_rate",
+            "strict_task_valid_response_rate",
+            "clean_json_rate",
             "allocation_valid_rate",
             "feasibility_accuracy",
             "false_feasible_claim_rate",
@@ -617,6 +694,9 @@ def run_evaluation(
         if project_root is not None
         else Path(config_path).resolve().parents[2]
     )
+    environment = collect_environment()
+    source_fingerprint = compute_source_fingerprint(root)
+    runtime_provenance = runtime_fingerprint(environment)
     _, configured_dataset, configured_output = config.resolve_paths(root)
     dataset_path = (
         Path(dataset_dir) if dataset_dir is not None else configured_dataset
@@ -640,6 +720,8 @@ def run_evaluation(
                 f"adapter directory has no adapter_metadata.json: {adapter_path}"
             )
         adapter_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if not isinstance(adapter_metadata, dict):
+            raise EvaluationError("adapter metadata must be a JSON object")
         saved_model = adapter_metadata.get("model")
         if not isinstance(saved_model, dict):
             raise EvaluationError("adapter metadata has no model provenance")
@@ -649,9 +731,21 @@ def run_evaluation(
             raise EvaluationError(
                 "adapter model provenance is missing or does not match the configured base model"
             )
+        if adapter_metadata.get("source_fingerprint") != source_fingerprint:
+            raise EvaluationError(
+                "adapter source fingerprint differs from the current training/evaluation source"
+            )
+        if adapter_metadata.get("runtime_fingerprint") != runtime_provenance:
+            raise EvaluationError(
+                "adapter runtime fingerprint differs from the current Python/CUDA/package environment"
+            )
         model_spec = replace(config.model, revision=saved_revision)
     else:
         adapter_path = None
+
+    adapter_sha256 = (
+        None if adapter_path is None else directory_sha256(adapter_path)
+    )
 
     dataset_manifest_path = dataset_path / "dataset_meta.json"
     if not dataset_manifest_path.exists():
@@ -670,7 +764,6 @@ def run_evaluation(
         require_single_gpu=False,
         gpu_index=gpu_index,
     )
-    environment = collect_environment()
     directory.mkdir(parents=True, exist_ok=True)
     vram: dict[str, Any] = {}
     model = None
@@ -739,7 +832,20 @@ def run_evaluation(
             )
             summaries[split] = summary
 
+        evaluation_artifacts = {
+            split: {
+                "rows_sha256": file_sha256(directory / f"{split}.jsonl"),
+                "summary_sha256": file_sha256(directory / f"{split}_summary.json"),
+            }
+            for split in selected_splits
+        }
         meta = {
+            "evaluation_schema_version": 2,
+            "evaluation_artifacts": evaluation_artifacts,
+            "adapter_sha256": adapter_sha256,
+            "source_fingerprint": source_fingerprint,
+            "runtime_fingerprint": runtime_provenance,
+            "project_root": str(root.resolve()),
             "config": config.to_dict(),
             "model_label": model_label,
             "model": bundle.to_dict(),
@@ -768,6 +874,98 @@ def load_summary(directory: str | Path, split: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _verified_evaluation_summaries(
+    directory: str | Path,
+    *,
+    expected_label: str,
+    splits: tuple[str, ...],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load evaluation results only after verifying metadata and file contents."""
+    root = Path(directory)
+    metadata_path = root / "evaluation_meta.json"
+    if not metadata_path.is_file():
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata is missing: {metadata_path}"
+        )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("evaluation_schema_version") != 2
+        or metadata.get("model_label") != expected_label
+    ):
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata is missing or uses an unsupported schema"
+        )
+    available_splits = metadata.get("splits")
+    artifacts = metadata.get("evaluation_artifacts")
+    if (
+        not isinstance(available_splits, list)
+        or not isinstance(artifacts, dict)
+        or not set(splits).issubset(available_splits)
+    ):
+        raise EvaluationError(
+            f"{expected_label} evaluation metadata does not cover requested splits {splits}"
+        )
+
+    adapter_dir = metadata.get("adapter_dir")
+    adapter_digest = metadata.get("adapter_sha256")
+    if adapter_dir is None:
+        if adapter_digest is not None:
+            raise EvaluationError(
+                f"{expected_label} base evaluation unexpectedly records an adapter digest"
+            )
+    else:
+        current_adapter = Path(adapter_dir)
+        if not current_adapter.is_dir() or directory_sha256(current_adapter) != adapter_digest:
+            raise EvaluationError(
+                f"{expected_label} evaluation adapter contents no longer match its metadata"
+            )
+
+    summaries: dict[str, Any] = {}
+    for split in splits:
+        rows_path = root / f"{split}.jsonl"
+        summary_path = root / f"{split}_summary.json"
+        record = artifacts.get(split)
+        if not rows_path.is_file() or not summary_path.is_file() or not isinstance(record, dict):
+            raise EvaluationError(
+                f"{expected_label}/{split} evaluation artifacts are incomplete"
+            )
+        if (
+            record.get("rows_sha256") != file_sha256(rows_path)
+            or record.get("summary_sha256") != file_sha256(summary_path)
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} evaluation artifacts changed after creation"
+            )
+
+        summary = load_summary(root, split)
+        if (
+            summary.get("model_label") != expected_label
+            or summary.get("split") != split
+            or summary.get("dataset_manifest_sha256")
+            != metadata.get("dataset_manifest_sha256")
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} summary does not match its evaluation metadata"
+            )
+        with rows_path.open("r", encoding="utf-8") as handle:
+            rows = [json.loads(line) for line in handle if line.strip()]
+        task_ids = summary.get("task_ids")
+        observed_task_ids = [row.get("task_id") for row in rows]
+        if (
+            not isinstance(task_ids, list)
+            or not task_ids
+            or summary.get("count") != len(rows)
+            or task_ids != observed_task_ids
+            or any(row.get("split") != split for row in rows)
+        ):
+            raise EvaluationError(
+                f"{expected_label}/{split} rows do not match the ordered summary task set"
+            )
+        summaries[split] = summary
+    return metadata, summaries
+
+
 def run_comparison(
     base_directory: str | Path,
     sft_directory: str | Path,
@@ -776,35 +974,61 @@ def run_comparison(
     splits: tuple[str, ...] = ("test", "ood_test"),
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Build a base-vs-SFT comparison after checking task/model provenance."""
-    base_meta_path = Path(base_directory) / "evaluation_meta.json"
-    sft_meta_path = Path(sft_directory) / "evaluation_meta.json"
-    if base_meta_path.exists() != sft_meta_path.exists():
-        raise EvaluationError("base and SFT evaluation metadata must both be present")
-    if base_meta_path.exists():
-        base_meta = json.loads(base_meta_path.read_text(encoding="utf-8"))
-        sft_meta = json.loads(sft_meta_path.read_text(encoding="utf-8"))
-        base_model = base_meta.get("model") or {}
-        sft_model = sft_meta.get("model") or {}
-        base_revision = base_model.get("resolved_revision")
-        sft_revision = sft_model.get("resolved_revision")
-        if (
-            not isinstance(base_revision, str)
-            or not base_revision
-            or base_revision != sft_revision
-            or base_model.get("model_id") != sft_model.get("model_id")
-        ):
-            raise EvaluationError(
-                "base and SFT evaluations do not use the same immutable base-model revision"
-            )
-        if (
-            not base_meta.get("dataset_manifest_sha256")
-            or base_meta.get("dataset_manifest_sha256")
-            != sft_meta.get("dataset_manifest_sha256")
-        ):
-            raise EvaluationError(
-                "base and SFT evaluations do not use the same dataset manifest"
-            )
+    """Build a base-vs-SFT comparison after verifying the exact source artifacts."""
+    base_meta, base_summaries = _verified_evaluation_summaries(
+        base_directory, expected_label="base", splits=splits
+    )
+    sft_meta, sft_summaries = _verified_evaluation_summaries(
+        sft_directory, expected_label="sft", splits=splits
+    )
+
+    base_model = base_meta.get("model") or {}
+    sft_model = sft_meta.get("model") or {}
+    base_revision = base_model.get("resolved_revision")
+    sft_revision = sft_model.get("resolved_revision")
+    if (
+        not isinstance(base_revision, str)
+        or not base_revision
+        or base_revision != sft_revision
+        or base_model.get("model_id") != sft_model.get("model_id")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same immutable base-model revision"
+        )
+    if (
+        not base_meta.get("dataset_manifest_sha256")
+        or base_meta.get("dataset_manifest_sha256")
+        != sft_meta.get("dataset_manifest_sha256")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same dataset manifest"
+        )
+    if (
+        not base_meta.get("source_fingerprint")
+        or base_meta.get("source_fingerprint") != sft_meta.get("source_fingerprint")
+        or not base_meta.get("runtime_fingerprint")
+        or base_meta.get("runtime_fingerprint") != sft_meta.get("runtime_fingerprint")
+    ):
+        raise EvaluationError(
+            "base and SFT evaluations do not use the same source/runtime provenance"
+        )
+    base_root = base_meta.get("project_root")
+    sft_root = sft_meta.get("project_root")
+    if (
+        not isinstance(base_root, str)
+        or not isinstance(sft_root, str)
+        or Path(base_root).resolve() != Path(sft_root).resolve()
+    ):
+        raise EvaluationError("base and SFT evaluations do not share a verifiable source root")
+    current_source = compute_source_fingerprint(base_root)
+    current_runtime = runtime_fingerprint(collect_environment())
+    if (
+        base_meta.get("source_fingerprint") != current_source
+        or base_meta.get("runtime_fingerprint") != current_runtime
+    ):
+        raise EvaluationError(
+            "saved evaluation provenance no longer matches the current source tree/runtime"
+        )
 
     comparison: dict[str, Any] = {
         "splits": {},
@@ -812,8 +1036,10 @@ def run_comparison(
         "sft_directory": str(sft_directory),
     }
     for split in splits:
-        base = load_summary(base_directory, split)
-        sft = load_summary(sft_directory, split)
-        comparison["splits"][split] = compare_summaries(base, sft, split=split)
+        comparison["splits"][split] = compare_summaries(
+            base_summaries[split],
+            sft_summaries[split],
+            split=split,
+        )
     _write_json(Path(output_path), comparison, overwrite=overwrite)
     return comparison
