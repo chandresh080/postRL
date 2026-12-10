@@ -845,6 +845,7 @@ def run_evaluation(
             "adapter_sha256": adapter_sha256,
             "source_fingerprint": source_fingerprint,
             "runtime_fingerprint": runtime_provenance,
+            "project_root": str(root.resolve()),
             "config": config.to_dict(),
             "model_label": model_label,
             "model": bundle.to_dict(),
@@ -1010,6 +1011,23 @@ def run_comparison(
     ):
         raise EvaluationError(
             "base and SFT evaluations do not use the same source/runtime provenance"
+        )
+    base_root = base_meta.get("project_root")
+    sft_root = sft_meta.get("project_root")
+    if (
+        not isinstance(base_root, str)
+        or not isinstance(sft_root, str)
+        or Path(base_root).resolve() != Path(sft_root).resolve()
+    ):
+        raise EvaluationError("base and SFT evaluations do not share a verifiable source root")
+    current_source = compute_source_fingerprint(base_root)
+    current_runtime = runtime_fingerprint(collect_environment())
+    if (
+        base_meta.get("source_fingerprint") != current_source
+        or base_meta.get("runtime_fingerprint") != current_runtime
+    ):
+        raise EvaluationError(
+            "saved evaluation provenance no longer matches the current source tree/runtime"
         )
 
     comparison: dict[str, Any] = {
