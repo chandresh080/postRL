@@ -263,7 +263,7 @@ Reward values are not treated as a substitute for independently measured task pe
 | Strict vs permissive GRPO experiments | Planned |
 | Full held-out and OOD comparison | Pending |
 
-The current base-model evaluation is a smoke test on a small number of examples. Its results are used to inspect failure modes and validate the evaluation pipeline, not to establish benchmark performance.
+The Phase 3.1 notebook smoke evaluation uses only 8 test and 8 OOD examples and is a pipeline check, not a benchmark. It is separate from the previously completed 500-example test and 500-example OOD baseline described above. The Phase 3.1 full rerun is still required before claiming a quality improvement.
 
 ## Reproducibility
 
