@@ -206,6 +206,23 @@ def test_dual_t4_full_mode_uses_full_dataset() -> None:
     assert config.experiment.output_dir.endswith("dual_full")
 
 
+def test_v3_dual_t4_config_uses_v3_paths_and_dataset_versions() -> None:
+    smoke = load_sft_config("configs/gridrl/sft_dual_t4_v3.yaml", mode="smoke")
+    full = load_sft_config("configs/gridrl/sft_dual_t4_v3.yaml", mode="full")
+
+    assert smoke.experiment.dataset_config == "configs/gridrl/sft_smoke_v3.yaml"
+    assert smoke.experiment.dataset_dir == "/kaggle/working/postrl_data/dual_smoke_v3"
+    assert smoke.experiment.output_dir == "/kaggle/working/postrl_artifacts/dual_smoke_v3"
+    assert full.experiment.dataset_config == "configs/gridrl/sft_v3.yaml"
+    assert full.experiment.dataset_dir == "/kaggle/working/postrl_data/dual_full_v3"
+    assert full.experiment.output_dir == "/kaggle/working/postrl_artifacts/dual_full_v3"
+
+    smoke_data = GeneratorConfig.from_yaml("configs/gridrl/sft_smoke_v3.yaml")
+    full_data = GeneratorConfig.from_yaml("configs/gridrl/sft_v3.yaml")
+    assert smoke_data.version == "phase3-sft-smoke-v3"
+    assert full_data.version == "phase3-sft-v3"
+
+
 def test_effective_batch_rejects_invalid_inputs() -> None:
     with pytest.raises(SFTConfigError):
         effective_global_batch_size(0, 4, 2)
