@@ -1340,6 +1340,9 @@ def run_sft(
         if resume_from_checkpoint is not None
         else config.training.resume_from_checkpoint
     )
+    resume_requested = resume_value is True or (
+        isinstance(resume_value, str) and resume_value.strip().lower() == "auto"
+    )
     resume = resolve_resume_checkpoint(
         resume_value,
         output / "checkpoints",
@@ -1347,6 +1350,12 @@ def run_sft(
             config.distributed.world_size if config.distributed.enabled else 1
         ),
     )
+    if resume_requested and resume is None:
+        raise SFTError(
+            "automatic resume was requested, but no checkpoint contains complete "
+            "adapter, optimizer, scheduler, Trainer and per-rank RNG state. "
+            "Use a fresh output directory or RESET_OUTPUTS=True for a new run."
+        )
     if resume is not None and overwrite:
         raise SFTError(
             "overwrite and checkpoint resume are mutually exclusive; resume preserves "
