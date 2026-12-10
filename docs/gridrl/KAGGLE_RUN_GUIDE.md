@@ -88,7 +88,7 @@ The base-model evaluation is performed on the full 500-example test and 500-exam
 
 ## 5. Safe reruns and resume
 
-- `OVERWRITE = True`: perform fresh training rather than reusing completed training outputs. This also invalidates evaluation reuse so metrics cannot accidentally describe an older adapter.
+- `OVERWRITE = True`: start a fresh training run. The trainer removes the prior checkpoint and adapter directories plus stale training metadata before writing new provenance; it preserves the parent launch logs and generated dataset. Evaluation reuse is also invalidated so metrics cannot accidentally describe an older adapter.
 - `OVERWRITE_EVALUATIONS = True`: rebuild evaluations without retraining.
 - `RESET_OUTPUTS = True`: clear the selected artifact directories. When full mode is enabled, both smoke and full artifacts are cleared.
 - `RESET_DATASETS = True`: regenerate the selected dataset directories. When full mode is enabled, both smoke and full datasets are cleared.
