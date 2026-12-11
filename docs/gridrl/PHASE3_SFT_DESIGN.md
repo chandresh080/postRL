@@ -160,8 +160,8 @@ tokens contribute to the loss.
 
 The pipeline never silently truncates a target. Budgets:
 
-- `max_seq_length: 512`
-- `max_prompt_tokens: 384`
+- `max_seq_length: 800`
+- `max_prompt_tokens: 672`
 - `max_completion_tokens: 128`
 - `max_filtered_fraction: 0.05`
 
