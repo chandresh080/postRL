@@ -1,5 +1,6 @@
 # PostRL v3 — Kaggle Dual-T4 Run Guide
 
+> **Mandatory pre-change reading:** Read [ENGINEERING_LESSONS_AND_GUARDRAILS.md](ENGINEERING_LESSONS_AND_GUARDRAILS.md) before modifying the notebook, training pipeline, evaluation code, configs or run workflow. It records concrete execution mistakes and required checks.
 Use `notebooks/kaggle/postrl-v3.ipynb` for the current Phase 3.1 two-GPU QLoRA SFT experiment. The notebook preserves the working execution sequence from `postrl-v2.ipynb`, but removes runtime source/config patching and duplicate smoke launches.
 
 ## 1. Build and upload the v3 source archive
