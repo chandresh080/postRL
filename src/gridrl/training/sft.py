@@ -657,6 +657,11 @@ def _trainer_classes() -> tuple[Any, Any]:
     from transformers import Trainer, TrainerCallback
 
     class LossRecordingTrainer(Trainer):
+        # This objective is a per-microbatch mean, not a loss already normalised
+        # across accumulated microbatches. Qwen2.forward accepts **kwargs, so
+        # Trainer 5.20.2 otherwise assumes num_items_in_batch has scaled the loss.
+        loss_is_scaled_for_ga = False
+
         def __init__(
             self,
             *args: Any,
@@ -682,8 +687,12 @@ def _trainer_classes() -> tuple[Any, Any]:
             model: Any,
             inputs: dict[str, Any],
             return_outputs: bool = False,
+            num_items_in_batch: Any | None = None,
             **kwargs: Any,
         ) -> Any:
+            # The class-balanced objective averages per example, not over Trainer's
+            # accumulated token count. Trainer is explicitly told to scale by GA.
+            del num_items_in_batch
             labels = inputs.get("labels")
             example_feasible = inputs.get("example_feasible")
             if labels is None or example_feasible is None:
