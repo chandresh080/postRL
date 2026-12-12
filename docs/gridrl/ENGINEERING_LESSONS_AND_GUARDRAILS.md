@@ -62,6 +62,18 @@ Never tell the user to rerun a report cell to start training. The report cell is
 
 **Prevention:** For notebook execution or debugging requests, inspect the whole relevant execution path first: setup, imports, configuration, dataset preflight, base evaluation, training, SFT evaluation, comparison and final reporting. Identify which stages have already run and which artifacts exist before recommending reruns.
 
+
+### 2.7 Custom SFT loss was not scaled for gradient accumulation
+
+**What happened:** The custom `LossRecordingTrainer.compute_loss` returns a class-weighted mean over the current micro-batch. It does not normalise that loss over the complete gradient-accumulation window. Under the pinned Transformers 5.20.2 implementation, `Trainer.training_step` infers `model_accepts_loss_kwargs=True` when the unwrapped model's forward signature accepts `**kwargs`. Qwen2 does. With the default `loss_is_scaled_for_ga=None` and a non-null `num_items_in_batch`, Trainer therefore treats the custom loss as already scaled and skips division by `gradient_accumulation_steps`.
+
+**Impact:** For the dual-T4 configuration with four accumulation micro-batches, the loss passed to backward was not divided by four as intended. This can materially change gradient magnitudes and clipping frequency. The resulting parameter-update or model-quality effect has not been measured; do not infer an exact four-fold effective learning-rate change because AdamW and gradient clipping intervene.
+
+**Correction:** Mark the custom Trainer subclass with `loss_is_scaled_for_ga = False`, and accept `num_items_in_batch` explicitly while intentionally leaving it out of the per-example class-balanced objective. Trainer then applies its documented accumulation scaling before backward.
+
+**Prevention:** A dependency-free CPU regression test mirrors the relevant Transformers 5.20.2 `training_step` scaling branch. It exercises the custom `compute_loss` path and checks the returned loss and a backward-gradient sentinel against a four-microbatch average. Re-run this test whenever the pinned Transformers version or custom loss reduction changes. GPU/DDP execution remains a separate runtime validation.
+
+
 ## 3. Verified Phase 3.1 preflight snapshot
 
 The full-data preflight completed successfully on 2026-12-11. The following values are observed results, not targets:
