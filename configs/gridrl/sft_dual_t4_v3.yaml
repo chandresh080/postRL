@@ -82,8 +82,8 @@ data:
     produce a minimum-cost allocation satisfying demand, capacity and emissions
     constraints. Never assume feasibility. Return exactly one JSON object with keys
     feasible, reason and allocation, without explanations or markdown.
-  max_seq_length: 680
-  max_prompt_tokens: 520
+  max_seq_length: 800
+  max_prompt_tokens: 672
   max_completion_tokens: 128
   filter_overlong: true
   max_filtered_fraction: 0.05

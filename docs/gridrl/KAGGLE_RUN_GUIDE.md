@@ -1,5 +1,6 @@
 # PostRL v3 — Kaggle Dual-T4 Run Guide
 
+> **Mandatory pre-change reading:** Read [ENGINEERING_LESSONS_AND_GUARDRAILS.md](ENGINEERING_LESSONS_AND_GUARDRAILS.md) before modifying the notebook, training pipeline, evaluation code, configs or run workflow. It records concrete execution mistakes and required checks.
 Use `notebooks/kaggle/postrl-v3.ipynb` for the current Phase 3.1 two-GPU QLoRA SFT experiment. The notebook preserves the working execution sequence from `postrl-v2.ipynb`, but removes runtime source/config patching and duplicate smoke launches.
 
 ## 1. Build and upload the v3 source archive
@@ -61,7 +62,7 @@ The notebook uses isolated paths:
 
 These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. The notebook computes a source fingerprint from the extracted Python source, scripts, YAML configs, notebook and training requirements, plus a runtime fingerprint for Python, CUDA, cuDNN and installed packages. Completed training/evaluation reuse is rejected when either fingerprint differs from the current archive/runtime. Completed evaluation reuse also requires schema-v2 metadata, verifies the adapter directory digest and both the JSONL-row and summary-file digests, then checks exact ordered task IDs, row counts and split labels. Modified, partial, reordered or stale evaluation artifacts are rejected. Paired base-vs-SFT comparison repeats the metadata, digest, model-revision, source/runtime and dataset-manifest checks rather than trusting summary files alone.
 
-Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 520/128/680 token budget, chat-template tokenization, and the presence of both feasibility classes.
+Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 672/128/800 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
 The DDP acceptance check verifies the class-balanced loss objective and inverse-frequency
 class weights, finite nonzero forward/backward and training gradients, a nonzero LoRA
@@ -79,7 +80,7 @@ The full-data preflight checks:
 - 2,000 train / 250 validation / 500 test / 500 OOD examples
 - class-balanced tokenized training data with both feasible and infeasible examples
 - approximately 30% infeasible training examples after token filtering
-- the Phase 3.1 520 prompt / 128 completion / 680 total token budget
+- the Phase 3.1 672 prompt / 128 completion / 800 total token budget
 - clean dataset leakage and target audits
 
 Full SFT uses two epochs, 4-bit NF4 double quantisation, FP16 compute, LoRA rank 8 / alpha 16 / dropout 0.05, gradient checkpointing, micro-batch 1, gradient accumulation 4 and two-rank NCCL DDP.
