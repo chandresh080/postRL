@@ -469,6 +469,119 @@ def test_training_arguments_enable_nccl_ddp(monkeypatch: pytest.MonkeyPatch) -> 
     assert values["save_only_model"] is False
 
 
+
+def test_loss_recording_trainer_scales_microbatch_loss_for_gradient_accumulation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accumulation_steps = 4
+    gradient = {"value": None}
+
+    class FakeLoss:
+        def __init__(self, value: float, gradient_value: float) -> None:
+            self.value = value
+            self.gradient_value = gradient_value
+
+        def __truediv__(self, divisor: int) -> FakeLoss:
+            return FakeLoss(
+                self.value / divisor,
+                self.gradient_value / divisor,
+            )
+
+        def detach(self) -> FakeLoss:
+            return self
+
+        def float(self) -> FakeLoss:
+            return self
+
+        def item(self) -> float:
+            return self.value
+
+        def backward(self) -> None:
+            gradient["value"] = self.gradient_value
+
+    class FakeTrainer:
+        loss_is_scaled_for_ga: bool | None = None
+
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+            self.current_gradient_accumulation_steps = accumulation_steps
+            # Mirrors Trainer's inference for Qwen2's **kwargs forward signature.
+            self.model_accepts_loss_kwargs = True
+
+        def training_step(self, model, inputs, num_items_in_batch=None):
+            loss = self.compute_loss(
+                model,
+                inputs,
+                num_items_in_batch=num_items_in_batch,
+            )
+            if self.loss_is_scaled_for_ga is None:
+                loss_is_scaled_for_ga = (
+                    self.model_accepts_loss_kwargs and num_items_in_batch is not None
+                )
+            else:
+                loss_is_scaled_for_ga = self.loss_is_scaled_for_ga
+            if not loss_is_scaled_for_ga:
+                loss = loss / self.current_gradient_accumulation_steps
+            loss.backward()
+            return loss.detach()
+
+    class FakeCallback:
+        pass
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.Trainer = FakeTrainer
+    fake_transformers.TrainerCallback = FakeCallback
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    def fake_class_balanced_loss(
+        logits,
+        labels,
+        example_feasible,
+        *,
+        feasible_weight,
+        infeasible_weight,
+    ) -> FakeLoss:
+        assert logits == "logits"
+        assert labels == "labels"
+        assert example_feasible == "feasible"
+        assert feasible_weight == 0.75
+        assert infeasible_weight == 1.25
+        return FakeLoss(value=8.0, gradient_value=12.0)
+
+    monkeypatch.setattr(
+        "gridrl.training.sft.class_balanced_completion_loss",
+        fake_class_balanced_loss,
+    )
+
+    class FakeModel:
+        training = True
+
+        def __call__(self, **kwargs):
+            assert kwargs == {"input_ids": "ids", "attention_mask": "mask"}
+            return types.SimpleNamespace(logits="logits")
+
+    LossRecordingTrainer, _ = _trainer_classes()
+    trainer = LossRecordingTrainer(
+        feasible_loss_weight=0.75,
+        infeasible_loss_weight=1.25,
+    )
+    inputs = {
+        "input_ids": "ids",
+        "attention_mask": "mask",
+        "labels": "labels",
+        "example_feasible": "feasible",
+    }
+    scaled_loss = trainer.training_step(
+        FakeModel(),
+        inputs,
+        num_items_in_batch=2,
+    )
+
+    assert LossRecordingTrainer.loss_is_scaled_for_ga is False
+    assert trainer.training_loss_history == pytest.approx([8.0])
+    assert scaled_loss.item() == pytest.approx(8.0 / accumulation_steps)
+    assert gradient["value"] == pytest.approx(12.0 / accumulation_steps)
+
 class FakeIdTensor:
     def __init__(self, values: list[list[int]]) -> None:
         self._values = values
