@@ -1,4 +1,4 @@
-"""Reproducibility helpers shared by generation, solving and future training."""
+"""Reproducibility helpers shared by data generation, solving, evaluation, and training."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import numpy as np
 def seed_everything(seed: int, *, deterministic_torch: bool = False) -> np.random.Generator:
     """Seed Python and NumPy and return a fresh NumPy generator.
 
-    PyTorch is seeded only when it is already importable; Phase 2 does not depend on
-    PyTorch.  Setting ``deterministic_torch`` additionally requests deterministic
+    PyTorch is seeded only when it is already importable; the core data pipeline does not
+    require PyTorch.  Setting ``deterministic_torch`` additionally requests deterministic
     cuDNN behaviour when PyTorch is available.
     """
     if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:

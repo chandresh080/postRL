@@ -1,4 +1,4 @@
-"""Configuration tests for the Phase 3 SFT experiment."""
+"""Configuration tests for the QLoRA SFT workflow."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def test_full_mode_switches_dataset_and_epochs() -> None:
     assert config.evaluation.max_examples_per_split is None
 
 
-def test_pinned_phase3_settings() -> None:
+def test_supported_training_settings() -> None:
     config = load_sft_config(CONFIG_PATH, mode="smoke")
     assert config.model.model_id == "Qwen/Qwen2.5-1.5B-Instruct"
     assert config.model.torch_dtype == "float16"

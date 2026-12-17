@@ -1,4 +1,4 @@
-"""Evaluate a base or SFT model on PostRL Phase 3 test and OOD splits.
+"""Evaluate a base or SFT model on PostRL test and out-of-distribution splits.
 
 Base model::
 

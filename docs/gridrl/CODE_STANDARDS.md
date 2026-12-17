@@ -1,7 +1,6 @@
-# Additional Engineering Requirements — Code Quality, Maintainability & Notebook Presentation
+# Code and Notebook Standards
 
-> **Mandatory pre-change reading:** Read [ENGINEERING_LESSONS_AND_GUARDRAILS.md](ENGINEERING_LESSONS_AND_GUARDRAILS.md) before modifying the notebook, training pipeline, evaluation code, configs or run workflow. It records concrete execution mistakes and required checks.
-These requirements apply to the entire PostRL repository, with particular attention to the new dual-T4 DDP implementation and Kaggle notebook.
+> **Repository guidance:** Follow [Contributing](../../CONTRIBUTING.md) for setup, validation, and pull-request expectations. These standards apply to the entire PostRL repository, including the dual-T4 training workflow and Kaggle notebooks.
 
 The objective is to produce professional research-engineering code that looks deliberately written and maintained by an experienced Applied Scientist or ML Engineer.
 
@@ -30,7 +29,7 @@ Follow these principles:
 
 A reader should be able to understand the training and evaluation pipeline by following the code naturally.
 
-## 2. Commenting style — mandatory
+## 2. Commenting style
 
 Comments must be concise, technically meaningful and professionally written.
 
@@ -340,7 +339,7 @@ Prefer:
 
 Avoid introducing different names for the same concept in different modules.
 
-Keep configuration field names consistent with the existing Phase 2 and Phase 3 implementation.
+Keep configuration field names consistent with the current implementation and documented interfaces.
 
 ## 9. No unnecessary code generation
 

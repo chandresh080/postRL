@@ -231,7 +231,7 @@ def format_sft_example(
     record: Any,
     data: DataSpec,
 ) -> SFTTokenizedExample:
-    """Tokenise one Phase 2 record with completion-only labels.
+    """Tokenise one dataset record with completion-only labels.
 
     Raises :class:`OverlongSFTExample` when a budget is exceeded.  It never
     truncates a target.

@@ -1,9 +1,9 @@
-"""Base-vs-SFT evaluation for PostRL Phase 3.
+"""Base-versus-SFT evaluation for PostRL.
 
-Every response is scored with the Phase 2 independent validator, never with the
+Every response is scored with the independent validator, never with the
 reference solver's stored answer and never with a training-time loss.  Base and SFT
 models use identical chat prompts, identical greedy decoding settings and identical
-Phase 2 tasks.
+generated tasks.
 """
 
 from __future__ import annotations
@@ -217,7 +217,7 @@ def generate_response(
     *,
     max_new_tokens: int,
 ) -> tuple[str, int, bool]:
-    """Greedy generation with the single supported Phase 3 decoding recipe."""
+    """Greedy generation with the supported greedy-decoding configuration."""
     import torch
 
     device = next(model.parameters()).device
@@ -252,12 +252,12 @@ def evaluate_split(
     system_prompt: str,
     max_examples: int | None = None,
 ) -> list[ExampleEvaluation]:
-    """Evaluate one split with greedy decoding and Phase 2 validation."""
+    """Evaluate one split with greedy decoding and independent validation."""
     if spec.do_sample or spec.num_beams != 1:
-        raise EvaluationError("Phase 3 evaluation must be greedy (do_sample=False, num_beams=1)")
+        raise EvaluationError("evaluation requires greedy decoding (do_sample=False, num_beams=1)")
     if spec.batch_size != 1:
         raise EvaluationError(
-            "Phase 3 evaluation currently supports batch_size=1 only; refusing to "
+            "evaluation currently supports batch_size=1 only; refusing to "
             "silently ignore the configured batch size"
         )
     limit = spec.max_examples_per_split if max_examples is None else max_examples

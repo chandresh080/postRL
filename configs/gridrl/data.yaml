@@ -1,4 +1,4 @@
-# PostRL Phase 2 synthetic dataset configuration.
+# Synthetic energy-dispatch dataset configuration.
 #
 # Units: demand/capacity in MW for a one-hour interval, cost in currency/MWh,
 # emissions in kg CO2e/MWh, emissions limit in kg CO2e.

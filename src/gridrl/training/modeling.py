@@ -1,7 +1,7 @@
 """Model loading, QLoRA injection, memory measurement and adapter verification.
 
 All heavy imports (torch, transformers, peft, bitsandbytes) are deliberately local so
-the Phase 3 CPU test suite can import this module without the GPU stack installed.
+the CPU test suite can import this module without the GPU stack installed.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def _require_torch() -> Any:
         import torch
     except ImportError as exc:  # pragma: no cover - GPU-only path
         raise DependencyError(
-            "PyTorch is required for Phase 3 training/evaluation. "
+            "PyTorch is required for GPU training/evaluation. "
             "On Kaggle use the preinstalled CUDA-enabled build."
         ) from exc
     return torch
@@ -142,7 +142,7 @@ def preflight(
     torch = _require_torch()
     if not torch.cuda.is_available():
         raise HardwareError(
-            "CUDA is not available; Phase 3 refuses to fall back to CPU training"
+            "CUDA is unavailable; GPU training cannot fall back to CPU"
         )
     count = torch.cuda.device_count()
     if require_single_gpu and count != 1:
@@ -324,7 +324,7 @@ def distributed_preflight(
     context = DistributedContext.from_env(environ)
     if not torch.cuda.is_available():
         raise HardwareError(
-            "CUDA is not available; distributed Phase 3 refuses to fall back to CPU"
+            "CUDA is unavailable; distributed training cannot fall back to CPU"
         )
     count = torch.cuda.device_count()
     if count != require_world_size:
@@ -684,7 +684,7 @@ def load_base_model(
     device = _model_device(model)
     if not device.startswith("cuda"):
         raise HardwareError(
-            f"model loaded on {device!r}; Phase 3 refuses CPU fallback"
+            f"model loaded on {device!r}; GPU training cannot fall back to CPU"
         )
     if expected_device_index is not None:
         device_index = torch.device(device).index

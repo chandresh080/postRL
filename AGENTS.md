@@ -1,16 +1,14 @@
-# Repository instructions for coding agents
+# Repository maintenance instructions
 
-Before changing any PostRL source code, tests, configuration, Kaggle notebook, documentation or run workflow:
+Before changing PostRL:
 
-1. Read docs/gridrl/ENGINEERING_LESSONS_AND_GUARDRAILS.md in full.
-2. Read docs/gridrl/NOTEBOOK_CODE_QUALITY.md.
-3. For any Kaggle/Phase 3.1 work, read docs/gridrl/KAGGLE_RUN_GUIDE.md and docs/gridrl/PHASE3_SFT_DESIGN.md.
-4. Inspect the current branch, relevant pull request, notebook and source files. Do not rely only on remembered context, an old notebook attachment, a previous summary or a guessed cell number.
-5. Map each proposed change to its callers, configuration, tests and notebook cells. Search the whole repository for duplicated constants, stale assertions and old paths.
-6. Separate dataset preflight, training, evaluation and report/export stages. State exactly which cell or command runs each stage and what side effects it has.
-7. Run the relevant tests and notebook validation before committing. Never claim a GPU, DDP, performance or model-quality result unless it was actually measured.
-8. Preserve existing run artifacts. Do not overwrite, reset or resume a training run without inspecting its markers, checkpoints, provenance and configuration.
+1. Read [Contributing](CONTRIBUTING.md), the [development guide](docs/gridrl/DEVELOPMENT_GUIDE.md), and the [code and notebook standards](docs/gridrl/CODE_STANDARDS.md).
+2. Read the relevant system-design and execution guides. For model-training changes, consult [Model Training](docs/gridrl/MODEL_TRAINING.md). For Kaggle changes, consult the [Kaggle run guide](docs/gridrl/KAGGLE_RUN_GUIDE.md).
+3. Inspect the current branch, relevant pull request, and current versions of affected files. Do not rely on an old notebook, previous summary, or guessed cell index.
+4. Trace changes through callers, configuration, tests, scripts, and notebook cells. Search for duplicated constants, stale paths, and dependent output schemas.
+5. Keep notebooks focused on orchestration. Put reusable training, evaluation, and data-processing logic in `src/gridrl/`.
+6. Separate data preparation, preflight, training, evaluation, and reporting. Document commands and side effects clearly.
+7. Run lint, tests, and notebook structure checks before merging. Report GPU, distributed-training, performance, and model-quality validation only when measured on the target hardware.
+8. Preserve existing run artefacts. Do not overwrite, reset, or resume a run without checking its configuration, checkpoints, and provenance.
 
-For Kaggle notebooks, identify cells by both their current notebook position and a stable code anchor. Cell indices can change after edits. A boolean flag only gates the cell being executed; it does not automatically execute the other cells that use the same flag.
-
-These instructions are mandatory for all future agent-assisted changes.
+Notebook cell positions can change. Identify execution steps by their purpose and a stable code anchor, then verify the current cell index before giving instructions.

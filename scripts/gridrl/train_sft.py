@@ -1,4 +1,4 @@
-"""Run the PostRL Phase 3 QLoRA SFT pipeline.
+"""Run the PostRL QLoRA supervised fine-tuning pipeline.
 
 Single-GPU fallback::
 

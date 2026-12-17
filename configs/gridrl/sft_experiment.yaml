@@ -1,4 +1,4 @@
-# PostRL Phase 3 QLoRA SFT single-GPU fallback configuration.
+# Single-GPU QLoRA supervised fine-tuning fallback configuration.
 #
 # Select exactly one mode: `smoke` validates the whole pipeline on a tiny dataset
 # and a few optimiser steps; `full` is the real 2000/250/500/500 run.  Switching
@@ -9,7 +9,7 @@
 # and launch through torchrun.  BF16, FlashAttention-2, DeepSpeed, Ray and vLLM
 # are intentionally unsupported.
 experiment:
-  name: postrl-phase3-sft
+  name: postrl-sft
   seed: 20260214
   mode: smoke
   output_dir: /kaggle/working/voltrl_artifacts

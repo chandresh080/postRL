@@ -1,4 +1,4 @@
-"""Packaging and notebook-structure tests for Phase 3."""
+"""Packaging and notebook-structure tests."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def test_notebook_has_required_cells() -> None:
         "assert_two_rank_run",
         "FULL_RESUME_FROM_CHECKPOINT",
         "OVERWRITE_EVALUATIONS",
-        "postrl_phase3_source_v3.zip",
+        "postrl_source_v3.zip",
         "dual_smoke_v3",
         "dual_full_v3",
         "class_balanced_per_example_completion_ce",

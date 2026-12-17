@@ -1,4 +1,4 @@
-# PostRL v3 Phase 3.1 dual-T4 QLoRA SFT configuration (2 x Tesla T4, 16 GB each).
+# PostRL v3 dual-T4 QLoRA supervised fine-tuning configuration (2 x Tesla T4, 16 GB each).
 #
 # Launch with two processes:
 #
@@ -11,7 +11,7 @@
 # 4 x world size 2 keeps the effective global batch at eight examples per
 # optimizer step.  The single-GPU fallback remains configs/gridrl/sft_experiment.yaml.
 experiment:
-  name: postrl-phase3-1-sft-dual-t4-v3
+  name: postrl-sft-dual-t4-v3
   seed: 20260214
   mode: smoke
   output_dir: /kaggle/working/postrl_artifacts

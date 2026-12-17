@@ -1,6 +1,6 @@
-# PostRL Phase 3 SFT smoke dataset configuration (small, fast).
+# Small smoke-test dataset for QLoRA supervised fine-tuning.
 #
-# Sizes: 32 train / 8 validation / 8 test / 8 OOD.  Use this to validate the
+# Sizes: 32 train / 8 validation / 8 test / 8 OOD. Use this to validate the
 # notebook, masking, adapter save/reload and evaluation pipeline before a full run.
 # Units: demand/capacity in MW for a one-hour interval, cost in currency/MWh,
 # emissions in kg CO2e/MWh, emissions limit in kg CO2e.

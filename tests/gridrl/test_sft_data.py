@@ -1,4 +1,4 @@
-"""Completion-only masking, filtering and batching tests for Phase 3 SFT data."""
+"""Completion-only masking, filtering, and batching tests for SFT data."""
 
 from __future__ import annotations
 

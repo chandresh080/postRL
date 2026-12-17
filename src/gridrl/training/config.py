@@ -1,4 +1,4 @@
-"""Configuration objects for PostRL Phase 3 supervised fine-tuning.
+"""Configuration objects for QLoRA supervised fine-tuning.
 
 The experiment YAML contains a base configuration plus named execution modes
 (``smoke`` and ``full``).  Selecting a mode merges only the keys that differ,
@@ -195,10 +195,10 @@ class ModelSpec:
         object.__setattr__(self, "use_cache", _as_bool(self.use_cache, "model.use_cache"))
         if self.torch_dtype != T4_COMPUTE_DTYPE:
             raise SFTConfigError(
-                f"Phase 3 targets T4 FP16: model.torch_dtype must be {T4_COMPUTE_DTYPE!r}"
+                f"T4 training requires model.torch_dtype to be {T4_COMPUTE_DTYPE!r}"
             )
         if self.attn_implementation == "flash_attention_2":
-            raise SFTConfigError("flash_attention_2 is not supported by this Phase 3 pipeline")
+            raise SFTConfigError("flash_attention_2 is not supported by the configured training pipeline")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -245,14 +245,14 @@ class QuantizationSpec:
             ),
         )
         if not self.load_in_4bit:
-            raise SFTConfigError("Phase 3 requires quantization.load_in_4bit: true")
+            raise SFTConfigError("QLoRA training requires quantization.load_in_4bit: true")
         if self.bnb_4bit_quant_type != "nf4":
-            raise SFTConfigError("Phase 3 requires NF4 quantisation")
+            raise SFTConfigError("QLoRA training requires NF4 quantisation")
         if not self.bnb_4bit_use_double_quant:
-            raise SFTConfigError("Phase 3 requires double quantisation")
+            raise SFTConfigError("QLoRA training requires double quantisation")
         if self.bnb_4bit_compute_dtype != T4_COMPUTE_DTYPE:
             raise SFTConfigError(
-                "Phase 3 targets T4 FP16: bnb_4bit_compute_dtype must be 'float16'"
+                "T4 training requires FP16 compute: bnb_4bit_compute_dtype must be 'float16'"
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -470,11 +470,11 @@ class TrainingSpec:
         )
         self._validate_resume(self.resume_from_checkpoint)
         if not self.fp16:
-            raise SFTConfigError("Phase 3 targets T4: training.fp16 must be true")
+            raise SFTConfigError("T4 training requires training.fp16: true")
         if self.bf16:
-            raise SFTConfigError("Phase 3 targets T4: training.bf16 must be false")
+            raise SFTConfigError("T4 training requires training.bf16: false")
         if not self.gradient_checkpointing:
-            raise SFTConfigError("Phase 3 requires training.gradient_checkpointing: true")
+            raise SFTConfigError("Configured training requires training.gradient_checkpointing: true")
 
     @staticmethod
     def _validate_resume(value: str | bool | None) -> None:
@@ -558,7 +558,7 @@ class DistributedSpec:
             ),
         )
         if self.backend != "nccl":
-            raise SFTConfigError("Phase 3 distributed training requires the NCCL backend")
+            raise SFTConfigError("Distributed training requires the NCCL backend")
         if self.enabled:
             if self.world_size < 2:
                 raise SFTConfigError(
@@ -621,9 +621,9 @@ class EvaluationSpec:
             self, "overwrite", _as_bool(self.overwrite, "evaluation.overwrite")
         )
         if self.do_sample:
-            raise SFTConfigError("Phase 3 evaluation is greedy: evaluation.do_sample must be false")
+            raise SFTConfigError("Evaluation requires greedy decoding: evaluation.do_sample must be false")
         if self.num_beams != 1:
-            raise SFTConfigError("Phase 3 evaluation is greedy: evaluation.num_beams must be 1")
+            raise SFTConfigError("Evaluation requires greedy decoding: evaluation.num_beams must be 1")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -687,7 +687,7 @@ def _parse_experiment(raw: Mapping[str, Any]) -> ExperimentSpec:
     }
     _check_keys(raw, allowed, "experiment")
     return ExperimentSpec(
-        name=raw.get("name", "voltrl-phase3-sft"),
+        name=raw.get("name", "postrl-sft"),
         seed=raw.get("seed", 20260214),
         mode=raw.get("mode", "smoke"),
         output_dir=raw.get("output_dir", "/kaggle/working/voltrl_artifacts"),

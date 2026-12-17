@@ -1,12 +1,11 @@
-# Phase 3 — QLoRA Supervised Fine-Tuning Design
+# Model Training and Evaluation
 
-Phase 3 adds parameter-efficient supervised fine-tuning on top of the verified Phase 2
-environment. It does not add a new task, reward, parser, solver or validator. The training
-target is the Phase 2 canonical JSON answer, and every evaluation response is scored by the
-Phase 2 independent validator.
+This guide documents the QLoRA supervised fine-tuning and evaluation pipeline built
+on the shared energy-allocation environment. Training uses its canonical JSON targets,
+and evaluation scores generated responses with the independent validator.
 
-The project is now called **PostRL**; the Python package remains `gridrl` and Kaggle
-artefact paths remain under `voltrl_*` for compatibility with the run guide.
+The Python package is named `gridrl`. Existing Kaggle artefact paths under `voltrl_*` are
+retained for compatibility with saved runs.
 
 ## Scope and non-goals
 
@@ -15,7 +14,7 @@ In scope:
 - completion-only QLoRA SFT for `Qwen/Qwen2.5-1.5B-Instruct`
 - genuine two-process NCCL DDP on two NVIDIA Tesla T4 16 GB GPUs
 - one complete 4-bit NF4 model replica per rank, FP16 compute, double quantisation
-- deterministic Phase 2 data generation, leakage audit and target validation
+- deterministic dataset generation, leakage audit and target validation
 - base-vs-SFT evaluation on `test` and `ood_test`
 - rank-zero artefact ownership, per-rank diagnostics, checkpointing, resumption and
   adapter verification
@@ -26,7 +25,7 @@ Out of scope:
 
 - model or tensor sharding, DeepSpeed, FSDP, Ray, vLLM or pipeline parallelism
 - BF16, FlashAttention-2 or CPU fallback
-- TRL, GRPO/RLVR, PPO or any reinforcement-learning update in Phase 3
+- policy optimisation with TRL, GRPO/RLVR, or PPO; this entry point performs supervised fine-tuning
 - new reward implementations or a second energy-task implementation
 - merged full-model weight export (adapters are exported instead)
 - claiming T4 or model-quality validation without an executed Kaggle run
@@ -107,12 +106,12 @@ effective batch and fails if it differs from `distributed.effective_batch_size`.
 
 ## Data
 
-### Reuse of Phase 2
+### Shared environment and validation
 
-Phase 3 reuses:
+The training pipeline reuses:
 
 - `src/gridrl/data/generate.py` for deterministic generation
-- `DatasetRecord` (`task`, `reference`, `prompt`, `target`) from Phase 2
+- `DatasetRecord` (`task`, `reference`, `prompt`, `target`) from the shared environment
 - `render_prompt` and `build_target` for the prompt and canonical target
 - `check_leakage` for duplicate, cross-split and train/OOD leakage checks
 - `parse_response`, `validate`, `check_allocation` and `independent_feasibility`
@@ -136,8 +135,8 @@ arguments are honoured verbatim and are never rebased beneath a read-only source
 The model receives:
 
 - a fixed system prompt (`data.system_prompt`)
-- the Phase 2 user prompt
-- the Phase 2 canonical JSON target as the assistant message
+- the generated user prompt
+- the canonical JSON target as the assistant message
 
 Training and evaluation both call `render_chat_prompt_ids`, so prompt construction is
 identical. The Qwen chat template is used through `tokenizer.apply_chat_template`.
@@ -258,12 +257,12 @@ cannot establish these GPU properties.
 
 Base and SFT evaluation use exactly the same:
 
-- Phase 2 tasks
+- environment tasks
 - system prompt and chat template
 - greedy decoding (`do_sample: false`, `num_beams: 1`)
 - `max_new_tokens: 192`
-- Phase 2 independent validator
-- Phase 2 optimality-gap implementation
+- independent validator
+- optimality-gap implementation
 
 Evaluation uses one complete replica on an explicitly selected GPU (`gpu_index`, default
 0). It tolerates a two-GPU host but never shards a model. Running base and SFT evaluation
@@ -332,7 +331,7 @@ evaluation/comparison.json
 
 Artefact writes are atomic and refuse to overwrite unless explicitly allowed.
 
-## Testing and honesty policy
+## Validation and claim boundaries
 
 CPU tests cover configuration validation, effective batch arithmetic, environment parsing,
 rank/device assignment, fake-torch hardware validation, process-group initialisation,
@@ -366,7 +365,7 @@ Package source:
 
 ```bash
 PYTHONPATH=src python scripts/gridrl/package_source.py \
-  --output dist/voltrl_phase3_source.zip
+  --output dist/postrl_source_v3.zip
 ```
 
 Dual-T4 smoke run:
