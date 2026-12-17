@@ -25,6 +25,8 @@ from gridrl.evaluation.sft_evaluation import (
 from gridrl.training.modeling import collect_environment
 from gridrl.training.sft import compute_source_fingerprint, runtime_fingerprint
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def make_example(
     task,
@@ -164,6 +166,7 @@ def test_run_evaluation_rejects_adapter_from_different_source(tmp_path: Path) ->
             model_label="sft",
             mode="smoke",
             adapter_dir=adapter,
+            project_root=REPO_ROOT,
         )
 
 
@@ -171,7 +174,7 @@ def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -
     adapter = tmp_path / "adapter"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
-    project_root = Path("configs/sft_dual_t4_v3.yaml").resolve().parents[1]
+    project_root = REPO_ROOT
     current_source = compute_source_fingerprint(project_root)
     runtime = runtime_fingerprint(collect_environment())
     changed_runtime = {
@@ -196,6 +199,7 @@ def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -
             model_label="sft",
             mode="smoke",
             adapter_dir=adapter,
+            project_root=REPO_ROOT,
         )
 
 
