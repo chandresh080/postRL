@@ -108,7 +108,7 @@ def test_targets_match_reference(bundle) -> None:
 
 
 def test_sft_ood_mix_excludes_zero_demand_cases() -> None:
-    config = GeneratorConfig.from_yaml("configs/gridrl/sft_smoke.yaml")
+    config = GeneratorConfig.from_yaml("configs/gridrl/sft_smoke_v3.yaml")
     generated = generate_dataset(config)
     train_families = {record.task.family for record in generated.splits["train"]}
     ood_families = {record.task.family for record in generated.splits["ood_test"]}

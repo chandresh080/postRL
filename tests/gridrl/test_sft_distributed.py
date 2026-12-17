@@ -47,7 +47,7 @@ from gridrl.training.sft import (
     write_rank_zero_json,
 )
 
-DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4.yaml")
+DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4_v3.yaml")
 
 
 def _gpu(index: int, name: str = "Tesla T4") -> types.SimpleNamespace:
@@ -336,7 +336,7 @@ def test_default_and_configs_pin_the_same_model_revision() -> None:
     assert ModelSpec().revision == expected
     assert load_sft_config(DUAL_CONFIG, mode="smoke").model.revision == expected
     single = load_sft_config(
-        Path("configs/gridrl/sft_experiment.yaml"),
+        Path("configs/gridrl/sft_single_t4.yaml"),
         mode="smoke",
     )
     assert single.model.revision == expected
@@ -363,7 +363,7 @@ def test_configured_paths_are_resolved_against_project_root() -> None:
     dataset_config, dataset, output = resolve_training_paths(
         config, Path("/repo")
     )
-    assert dataset_config == Path("/repo/configs/gridrl/sft_smoke.yaml")
+    assert dataset_config == Path("/repo/configs/gridrl/sft_smoke_v3.yaml")
     assert dataset == Path("/repo/data/gridrl/sft_smoke_dual")
     assert output == Path("/kaggle/working/voltrl_artifacts/dual_smoke")
 
@@ -971,7 +971,7 @@ def test_resolve_torch_optimizer_rejects_unknown_wrapper() -> None:
 
 def test_torchrun_command_contains_two_workers_and_overrides() -> None:
     command = build_torchrun_command(
-        config="/repo/configs/gridrl/sft_dual_t4.yaml",
+        config="/repo/configs/gridrl/sft_dual_t4_v3.yaml",
         mode="smoke",
         project_root="/repo",
         dataset_dir="/kaggle/working/voltrl_data/dual_smoke",
@@ -990,7 +990,7 @@ def test_torchrun_command_contains_two_workers_and_overrides() -> None:
     assert "--nproc-per-node=2" in command
     assert command[6] == "/repo/scripts/gridrl/train_sft.py"
     for value in (
-        "/repo/configs/gridrl/sft_dual_t4.yaml",
+        "/repo/configs/gridrl/sft_dual_t4_v3.yaml",
         "--mode",
         "smoke",
         "--project-root",

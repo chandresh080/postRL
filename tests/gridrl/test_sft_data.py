@@ -102,7 +102,7 @@ class PrefixBreakingTokenizer(FakeTokenizer):
 
 @pytest.fixture(scope="module")
 def bundle():
-    return generate_dataset(GeneratorConfig.from_yaml("configs/gridrl/sft_smoke.yaml"))
+    return generate_dataset(GeneratorConfig.from_yaml("configs/gridrl/sft_smoke_v3.yaml"))
 
 
 @pytest.fixture
@@ -214,7 +214,7 @@ def test_load_split_records_validates_split(bundle, tmp_path: Path) -> None:
 def test_ensure_dataset_writes_and_checks_manifest(tmp_path: Path) -> None:
     from gridrl.training.sft import SFTError, ensure_dataset
 
-    config_path = Path("configs/gridrl/sft_smoke.yaml")
+    config_path = Path("configs/gridrl/sft_smoke_v3.yaml")
     dataset_dir = tmp_path / "dataset"
     first = ensure_dataset(config_path, dataset_dir)
     assert first["generated"] is True
