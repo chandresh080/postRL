@@ -350,12 +350,12 @@ def test_dataset_and_output_overrides_are_not_rebased_under_project_root() -> No
     config = load_sft_config(DUAL_CONFIG, mode="smoke")
     _, dataset, output = resolve_training_paths(
         config,
-        Path("/kaggle/working/voltrl_src"),
-        dataset_dir=Path("/kaggle/working/voltrl_data/dual_smoke"),
-        output_dir=Path("/kaggle/working/voltrl_artifacts/dual_smoke"),
+        Path("/kaggle/working/postrl_src"),
+        dataset_dir=Path("/kaggle/working/postrl_data/dual_smoke_v3"),
+        output_dir=Path("/kaggle/working/postrl_artifacts/dual_smoke_v3"),
     )
-    assert dataset == Path("/kaggle/working/voltrl_data/dual_smoke")
-    assert output == Path("/kaggle/working/voltrl_artifacts/dual_smoke")
+    assert dataset == Path("/kaggle/working/postrl_data/dual_smoke_v3")
+    assert output == Path("/kaggle/working/postrl_artifacts/dual_smoke_v3")
 
 
 def test_configured_paths_are_resolved_against_project_root() -> None:
@@ -364,8 +364,8 @@ def test_configured_paths_are_resolved_against_project_root() -> None:
         config, Path("/repo")
     )
     assert dataset_config == Path("/repo/configs/gridrl/sft_smoke_v3.yaml")
-    assert dataset == Path("/repo/data/gridrl/sft_smoke_dual")
-    assert output == Path("/kaggle/working/voltrl_artifacts/dual_smoke")
+    assert dataset == Path("/kaggle/working/postrl_data/dual_smoke_v3")
+    assert output == Path("/kaggle/working/postrl_artifacts/dual_smoke_v3")
 
 
 def test_resolve_project_root_uses_config_location(tmp_path: Path) -> None:
@@ -974,8 +974,8 @@ def test_torchrun_command_contains_two_workers_and_overrides() -> None:
         config="/repo/configs/gridrl/sft_dual_t4_v3.yaml",
         mode="smoke",
         project_root="/repo",
-        dataset_dir="/kaggle/working/voltrl_data/dual_smoke",
-        output_dir="/kaggle/working/voltrl_artifacts/dual_smoke",
+        dataset_dir="/kaggle/working/postrl_data/dual_smoke_v3",
+        output_dir="/kaggle/working/postrl_artifacts/dual_smoke_v3",
         resume_from_checkpoint="auto",
         overwrite=True,
         script_path="/repo/scripts/gridrl/train_sft.py",
@@ -996,9 +996,9 @@ def test_torchrun_command_contains_two_workers_and_overrides() -> None:
         "--project-root",
         "/repo",
         "--dataset-dir",
-        "/kaggle/working/voltrl_data/dual_smoke",
+        "/kaggle/working/postrl_data/dual_smoke_v3",
         "--output-dir",
-        "/kaggle/working/voltrl_artifacts/dual_smoke",
+        "/kaggle/working/postrl_artifacts/dual_smoke_v3",
         "--resume-from-checkpoint",
         "auto",
         "--overwrite",
