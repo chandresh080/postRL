@@ -89,7 +89,7 @@ def resolve_project_root(config_path: str | Path, project_root: str | Path | Non
         return Path(project_root)
     resolved = Path(config_path).resolve()
     # configs/sft_experiment.yaml -> repository root
-    return resolved.parents[2]
+    return resolved.parents[1]
 
 
 def resolve_training_paths(

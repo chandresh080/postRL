@@ -17,14 +17,14 @@ import json
 import zipfile
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 INCLUDE_PATTERNS: tuple[str, ...] = (
     "src/gridrl/**/*.py",
-    "configs/gridrl/*.yaml",
+    "configs/*.yaml",
     "scripts/*.py",
-    "docs/gridrl/*.md",
-    "tests/gridrl/*.py",
+    "docs/*.md",
+    "tests/*.py",
     "notebooks/kaggle/postrl-v3.ipynb",
 )
 INCLUDE_FILES: tuple[str, ...] = (

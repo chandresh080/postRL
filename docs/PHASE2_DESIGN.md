@@ -113,7 +113,7 @@ reported later as physical violations.
 ## 6. Dataset generation
 
 `src/gridrl/data/generate.py` builds deterministic datasets from
-`configs/gridrl/data.yaml` (or `smoke.yaml`). A split is constructed from a family
+`configs/data.yaml` (or `smoke.yaml`). A split is constructed from a family
 mixture:
 
 | Family | Construction |
@@ -337,8 +337,8 @@ Transformers, TRL, PEFT or BitsAndBytes to the base CPU dependency set.
 ```bash
 PYTHONPATH=src .venv/bin/python -m pytest tests -q
 PYTHONPATH=src .venv/bin/python -m pytest -q
-PYTHONPATH=src .venv/bin/python scripts/gridrl/generate_data.py \
-  --config configs/gridrl/smoke.yaml --output-dir /tmp/gridrl-smoke
-PYTHONPATH=src .venv/bin/python scripts/gridrl/validate_dataset.py \
+PYTHONPATH=src .venv/bin/python scripts/generate_data.py \
+  --config configs/smoke.yaml --output-dir /tmp/gridrl-smoke
+PYTHONPATH=src .venv/bin/python scripts/validate_dataset.py \
   --data-dir /tmp/gridrl-smoke
 ```
