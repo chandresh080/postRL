@@ -9,7 +9,7 @@
 # Each rank holds one complete 4-bit NF4 replica on cuda:{LOCAL_RANK}.  There is
 # no sharding, no DeepSpeed and no device_map="auto".  Per-device 1 x grad-accum
 # 4 x world size 2 keeps the effective global batch at eight examples per
-# optimizer step.  The single-GPU fallback remains configs/gridrl/sft_experiment.yaml.
+# optimizer step.  The single-GPU fallback is configs/gridrl/sft_single_t4.yaml.
 experiment:
   name: postrl-sft-dual-t4-v3
   seed: 20260214

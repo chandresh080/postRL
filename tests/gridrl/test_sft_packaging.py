@@ -16,7 +16,7 @@ NOTEBOOK = REPO_ROOT / "notebooks" / "kaggle" / "postrl-v3.ipynb"
 
 
 def load_package_module():
-    spec = importlib.util.spec_from_file_location("voltrl_package_source", PACKAGE_SCRIPT)
+    spec = importlib.util.spec_from_file_location("postrl_package_source", PACKAGE_SCRIPT)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {PACKAGE_SCRIPT}")
     module = importlib.util.module_from_spec(spec)
@@ -42,13 +42,22 @@ def test_source_archive_is_deterministic_and_complete(tmp_path: Path) -> None:
     assert "src/gridrl/training/sft.py" in names
     assert "src/gridrl/training/launch.py" in names
     assert "src/gridrl/evaluation/sft_evaluation.py" in names
-    assert "configs/gridrl/sft_experiment.yaml" in names
-    assert "configs/gridrl/sft_dual_t4.yaml" in names
+    assert "configs/gridrl/sft_single_t4.yaml" in names
     assert "configs/gridrl/sft_dual_t4_v3.yaml" in names
     assert "configs/gridrl/sft_v3.yaml" in names
     assert "configs/gridrl/sft_smoke_v3.yaml" in names
-    assert "configs/gridrl/sft.yaml" in names
-    assert "configs/gridrl/sft_smoke.yaml" in names
+    assert names.isdisjoint({
+        "configs/gridrl/sft_experiment.yaml",
+        "configs/gridrl/sft_dual_t4.yaml",
+        "configs/gridrl/sft.yaml",
+        "configs/gridrl/sft_smoke.yaml",
+        "notebooks/kaggle/postrl-v2.ipynb",
+        "notebooks/kaggle/voltrl-v1.ipynb",
+        "notebooks/kaggle/voltrl_phase3_sft.ipynb",
+    })
+    assert {name for name in names if name.startswith("notebooks/kaggle/")} == {
+        "notebooks/kaggle/postrl-v3.ipynb"
+    }
     assert "notebooks/kaggle/postrl-v3.ipynb" in names
     assert "requirements-gridrl-sft.txt" in names
     assert not any("__pycache__" in name for name in names)

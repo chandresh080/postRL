@@ -1,4 +1,4 @@
-"""Phase 3 QLoRA supervised fine-tuning utilities.
+"""QLoRA supervised fine-tuning utilities.
 
 Heavy dependencies (``torch``, ``transformers``, ``peft``, ``bitsandbytes``) are
 imported lazily inside the functions that need them.  This keeps the CPU test suite

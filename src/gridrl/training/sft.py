@@ -1,4 +1,4 @@
-"""End-to-end QLoRA supervised fine-tuning for PostRL.
+"""End-to-end QLoRA supervised fine-tuning for PostRL Phase 3.
 
 The pipeline supports the original single-GPU T4 fallback and genuine two-GPU
 NCCL DDP.  Both paths use 4-bit NF4 base weights, LoRA adapters, completion-only
@@ -66,7 +66,7 @@ from .sft_data import (
 
 
 class SFTError(RuntimeError):
-    """Raised when the training pipeline cannot complete safely."""
+    """Raised when the Phase 3 training pipeline cannot complete safely."""
 
 
 def _require_training_stack() -> None:
@@ -78,7 +78,7 @@ def _require_training_stack() -> None:
             missing.append(name)
     if missing:
         raise DependencyError(
-            "GPU training requires the optional training dependencies; missing: "
+            "Phase 3 training requires the optional GPU stack; missing: "
             + ", ".join(missing)
             + ". Install requirements-gridrl-sft.txt on the Kaggle T4 runtime."
         )
@@ -1326,7 +1326,7 @@ def run_sft(
     overwrite: bool = False,
     regenerate_dataset: bool = False,
 ) -> dict[str, Any]:
-    """Run QLoRA supervised fine-tuning and write auditable artefacts.
+    """Run the full Phase 3 SFT pipeline and write auditable artefacts.
 
     The function refuses to run without CUDA and, under the dual-T4 config,
     without exactly two T4s and a two-process torchrun environment.  Only rank

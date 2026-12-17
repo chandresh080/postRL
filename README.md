@@ -53,6 +53,7 @@ The repository includes two reward formulations for studying constraint-aware po
 |---|---|
 | Kaggle training and evaluation notebook | [postrl-v3.ipynb](notebooks/kaggle/postrl-v3.ipynb) |
 | Dual-T4 training configuration | [sft_dual_t4_v3.yaml](configs/gridrl/sft_dual_t4_v3.yaml) |
+| Single-T4 fallback configuration | [sft_single_t4.yaml](configs/gridrl/sft_single_t4.yaml) |
 | Dataset configuration | [sft_v3.yaml](configs/gridrl/sft_v3.yaml) |
 | Reference LP solver | [solver.py](src/gridrl/environment/solver.py) |
 | Independent validator | [validator.py](src/gridrl/environment/validator.py) |

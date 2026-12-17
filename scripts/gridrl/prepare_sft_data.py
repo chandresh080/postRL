@@ -1,10 +1,10 @@
-"""Generate and audit the Phase 3 SFT dataset without loading a model.
+"""Generate and audit the QLoRA SFT dataset without loading a model.
 
 Example::
 
     python scripts/gridrl/prepare_sft_data.py \
-        --dataset-config configs/gridrl/sft_smoke.yaml \
-        --dataset-dir data/gridrl/sft_smoke
+        --dataset-config configs/gridrl/sft_smoke_v3.yaml \
+        --dataset-dir /kaggle/working/postrl_data/sft_smoke_v3
 """
 
 from __future__ import annotations

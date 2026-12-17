@@ -1,7 +1,7 @@
 [project]
 name = "postrl"
 version = "0.1.0"
-description = "PostRL: reinforcement-learning-based LLM post-training for constrained energy allocation"
+description = "LLM post-training research for constrained energy allocation"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "numpy>=1.26",
@@ -28,8 +28,3 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-# Exploratory diagnostics notebook; the maintained Phase 3 notebook is linted.
-extend-exclude = [
-    "notebooks/kaggle/voltrl-v1.ipynb",
-    "notebooks/kaggle/postrl-v2.ipynb",
-]

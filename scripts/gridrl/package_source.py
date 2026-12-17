@@ -25,7 +25,7 @@ INCLUDE_PATTERNS: tuple[str, ...] = (
     "scripts/gridrl/*.py",
     "docs/gridrl/*.md",
     "tests/gridrl/*.py",
-    "notebooks/kaggle/*.ipynb",
+    "notebooks/kaggle/postrl-v3.ipynb",
 )
 INCLUDE_FILES: tuple[str, ...] = (
     "pyproject.toml",

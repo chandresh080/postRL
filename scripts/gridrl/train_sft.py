@@ -3,18 +3,18 @@
 Single-GPU fallback::
 
     python scripts/gridrl/train_sft.py \
-        --config configs/gridrl/sft_experiment.yaml \
+        --config configs/gridrl/sft_single_t4.yaml \
         --mode smoke \
-        --project-root /kaggle/working/voltrl_src
+        --project-root /kaggle/working/postrl_src
 
 Dual-T4 DDP (launched by torchrun)::
 
     torchrun --standalone --nnodes=1 --nproc-per-node=2 \
         scripts/gridrl/train_sft.py \
-        --config configs/gridrl/sft_dual_t4.yaml \
+        --config configs/gridrl/sft_dual_t4_v3.yaml \
         --mode smoke \
-        --dataset-dir /kaggle/working/voltrl_data/smoke \
-        --output-dir /kaggle/working/voltrl_artifacts/smoke
+        --dataset-dir /kaggle/working/postrl_data/smoke \
+        --output-dir /kaggle/working/postrl_artifacts/smoke
 
 The script refuses to run without CUDA and without the hardware required by the
 selected configuration.

@@ -3,15 +3,15 @@
 Base model::
 
     python scripts/gridrl/evaluate_sft.py \
-        --config configs/gridrl/sft_experiment.yaml --mode smoke \
-        --label base --project-root /kaggle/working/voltrl_src
+        --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
+        --label base --project-root /kaggle/working/postrl_src
 
 SFT adapter::
 
     python scripts/gridrl/evaluate_sft.py \
-        --config configs/gridrl/sft_experiment.yaml --mode smoke \
-        --label sft --adapter-dir /kaggle/working/voltrl_artifacts/smoke/adapter \
-        --project-root /kaggle/working/voltrl_src
+        --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
+        --label sft --adapter-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/adapter \
+        --project-root /kaggle/working/postrl_src
 """
 
 from __future__ import annotations

@@ -1,6 +1,7 @@
-# Kaggle Dual-T4 Run Guide
+# PostRL v3 — Kaggle Dual-T4 Run Guide
 
-Use `notebooks/kaggle/postrl-v3.ipynb` for the current two-GPU QLoRA SFT workflow. It keeps training logic in reusable source modules and uses the notebook for setup, orchestration, and reporting.
+> **Mandatory pre-change reading:** Read [ENGINEERING_LESSONS_AND_GUARDRAILS.md](ENGINEERING_LESSONS_AND_GUARDRAILS.md) before modifying the notebook, training pipeline, evaluation code, configs or run workflow. It records concrete execution mistakes and required checks.
+Use `notebooks/kaggle/postrl-v3.ipynb` for the current Phase 3.1 two-GPU QLoRA SFT experiment. The notebook preserves the working execution sequence from `postrl-v2.ipynb`, but removes runtime source/config patching and duplicate smoke launches.
 
 ## 1. Build and upload the v3 source archive
 
@@ -8,10 +9,10 @@ From the repository root:
 
 ```bash
 PYTHONPATH=src python scripts/gridrl/package_source.py \
-  --output dist/postrl_source_v3.zip
+  --output dist/postrl_phase3_source_v3.zip
 ```
 
-Upload `dist/postrl_source_v3.zip` as a Kaggle dataset and attach it to the notebook. The archive is deterministic and includes the source, configs, scripts, tests, docs and Kaggle notebooks. It excludes generated datasets, results, model weights, adapters and checkpoints.
+Upload `dist/postrl_phase3_source_v3.zip` as a Kaggle dataset and attach it to the notebook. The archive is deterministic and includes the source, configs, scripts, tests, docs and Kaggle notebooks. It excludes generated datasets, results, model weights, adapters and checkpoints.
 
 ## 2. Configure Kaggle
 
@@ -22,8 +23,9 @@ Before the version check, the notebook installs `bitsandbytes==0.50.2` only when
 The notebook runs with three dedicated v3 configurations: `configs/gridrl/sft_dual_t4_v3.yaml`,
 `configs/gridrl/sft_smoke_v3.yaml` and `configs/gridrl/sft_v3.yaml`. Their saved
 experiment metadata points to the same absolute `dual_smoke_v3` and `dual_full_v3`
-dataset and artifact paths used by the notebook. Each generator configuration has a distinct
-version identifier, so data created with an earlier configuration is not silently reused.
+dataset and artifact paths used by the notebook. Generator identities are
+`phase3-sft-smoke-v3` and `phase3-sft-v3`; these produce new manifests and prevent
+a v2 dataset from being silently reused.
 
 The notebook preflight expects:
 
@@ -58,9 +60,9 @@ The notebook uses isolated paths:
 - Full dataset: `/kaggle/working/postrl_data/dual_full_v3`
 - Full outputs: `/kaggle/working/postrl_artifacts/dual_full_v3`
 
-These paths prevent older-version datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. The notebook computes a source fingerprint from the extracted Python source, scripts, YAML configs, notebook and training requirements, plus a runtime fingerprint for Python, CUDA, cuDNN and installed packages. Completed training/evaluation reuse is rejected when either fingerprint differs from the current archive/runtime. Completed evaluation reuse also requires schema-v2 metadata, verifies the adapter directory digest and both the JSONL-row and summary-file digests, then checks exact ordered task IDs, row counts and split labels. Modified, partial, reordered or stale evaluation artifacts are rejected. Paired base-vs-SFT comparison repeats the metadata, digest, model-revision, source/runtime and dataset-manifest checks rather than trusting summary files alone.
+These paths prevent pre-v3 datasets, adapters and evaluation results from being reused. The notebook accepts exactly one attached source archive named `postrl_phase3_source_v3.zip`, or one extracted source dataset containing `SOURCE_MANIFEST.json`. The manifest's schema, file count, member names, byte lengths and SHA-256 digests are checked before extraction. The notebook computes a source fingerprint from the extracted Python source, scripts, YAML configs, notebook and training requirements, plus a runtime fingerprint for Python, CUDA, cuDNN and installed packages. Completed training/evaluation reuse is rejected when either fingerprint differs from the current archive/runtime. Completed evaluation reuse also requires schema-v2 metadata, verifies the adapter directory digest and both the JSONL-row and summary-file digests, then checks exact ordered task IDs, row counts and split labels. Modified, partial, reordered or stale evaluation artifacts are rejected. Paired base-vs-SFT comparison repeats the metadata, digest, model-revision, source/runtime and dataset-manifest checks rather than trusting summary files alone.
 
-Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the SFT.1 672/128/800 token budget, chat-template tokenization, and the presence of both feasibility classes.
+Smoke mode performs two optimiser updates with effective global batch size 8 (micro-batch 1 × 4 accumulation × 2 ranks). Before model training, the notebook checks dataset sizes, leakage/target audit, the Phase 3.1 672/128/800 token budget, chat-template tokenization, and the presence of both feasibility classes.
 
 The DDP acceptance check verifies the class-balanced loss objective and inverse-frequency
 class weights, finite nonzero forward/backward and training gradients, a nonzero LoRA
@@ -78,7 +80,7 @@ The full-data preflight checks:
 - 2,000 train / 250 validation / 500 test / 500 OOD examples
 - class-balanced tokenized training data with both feasible and infeasible examples
 - approximately 30% infeasible training examples after token filtering
-- the 672 prompt / 128 completion / 800 total token budget
+- the Phase 3.1 672 prompt / 128 completion / 800 total token budget
 - clean dataset leakage and target audits
 
 Full SFT uses two epochs, 4-bit NF4 double quantisation, FP16 compute, LoRA rank 8 / alpha 16 / dropout 0.05, gradient checkpointing, micro-batch 1, gradient accumulation 4 and two-rank NCCL DDP.
@@ -117,8 +119,8 @@ Do not commit model adapters, checkpoints, generated datasets or run artifacts t
 
 ## 7. Failure interpretation and claim limits
 
-A JSON/schema-valid response can still be physically infeasible. Prior baseline evaluation showed that the model could report infeasible tasks as feasible. The current configuration adjusts training data, prompts, and loss weighting to target that failure mode, but these changes do not guarantee it is solved. Check the full test and OOD reports before drawing conclusions.
+A JSON/schema-valid response can still be physically infeasible. Prior baseline evaluation showed that the model could report infeasible tasks as feasible; Phase 3.1 changes training data, prompt and loss to target that failure mode, but these changes do not guarantee it is solved. Check the full test and OOD reports before drawing conclusions.
 
-Do not present a higher feasibility accuracy as sufficient if the false-feasible rate, valid allocation rate, infeasibility-reason accuracy or OOD performance regresses. Do not collapse test and OOD metrics into one headline. Do not claim model-quality improvements until the full v3 experiment has completed on the actual Kaggle hardware.
+Do not present a higher feasibility accuracy as sufficient if the false-feasible rate, valid allocation rate, infeasibility-reason accuracy or OOD performance regresses. Do not collapse test and OOD metrics into one headline. Do not claim Phase 3.1 quality improvements until the full v3 experiment has completed on the actual Kaggle hardware.
 
 CI validates Python tests, notebook structure/syntax and lint. It does not substitute for a real Kaggle two-T4 DDP run.

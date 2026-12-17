@@ -16,6 +16,7 @@ checkpoints/
 adapters/
 *.safetensors
 *.ckpt
+postrl_artifacts/
 voltrl_artifacts/
 
 # Jupyter

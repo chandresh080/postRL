@@ -690,9 +690,9 @@ def _parse_experiment(raw: Mapping[str, Any]) -> ExperimentSpec:
         name=raw.get("name", "postrl-sft"),
         seed=raw.get("seed", 20260214),
         mode=raw.get("mode", "smoke"),
-        output_dir=raw.get("output_dir", "/kaggle/working/voltrl_artifacts"),
-        dataset_config=raw.get("dataset_config", "configs/gridrl/sft_smoke.yaml"),
-        dataset_dir=raw.get("dataset_dir", "data/gridrl/sft_smoke"),
+        output_dir=raw.get("output_dir", "/kaggle/working/postrl_artifacts/single_smoke_v3"),
+        dataset_config=raw.get("dataset_config", "configs/gridrl/sft_smoke_v3.yaml"),
+        dataset_dir=raw.get("dataset_dir", "/kaggle/working/postrl_data/single_smoke_v3"),
         require_t4=raw.get("require_t4", True),
     )
 

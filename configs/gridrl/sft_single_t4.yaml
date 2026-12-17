@@ -1,39 +1,40 @@
-# Single-GPU QLoRA supervised fine-tuning fallback configuration.
+# Single-T4 QLoRA supervised fine-tuning configuration.
 #
 # Select exactly one mode: `smoke` validates the whole pipeline on a tiny dataset
 # and a few optimiser steps; `full` is the real 2000/250/500/500 run.  Switching
 # modes is a one-line change in the notebook (`MODE = "smoke"` / `"full"`).
 #
 # Hardware target: exactly one NVIDIA Tesla T4 16 GB, FP16 compute, 4-bit NF4
-# double quantisation.  For genuine 2 x T4 DDP use configs/gridrl/sft_dual_t4.yaml
+# double quantisation.  For two-GPU DDP use configs/gridrl/sft_dual_t4_v3.yaml
 # and launch through torchrun.  BF16, FlashAttention-2, DeepSpeed, Ray and vLLM
 # are intentionally unsupported.
 experiment:
-  name: postrl-sft
+  name: postrl-sft-single-t4
   seed: 20260214
   mode: smoke
-  output_dir: /kaggle/working/voltrl_artifacts
-  dataset_config: configs/gridrl/sft_smoke.yaml
-  dataset_dir: data/gridrl/sft_smoke
+  output_dir: /kaggle/working/postrl_artifacts/single_smoke_v3
+  dataset_config: configs/gridrl/sft_smoke_v3.yaml
+  dataset_dir: /kaggle/working/postrl_data/single_smoke_v3
   require_t4: true
   modes:
     smoke:
       experiment:
-        dataset_config: configs/gridrl/sft_smoke.yaml
-        dataset_dir: data/gridrl/sft_smoke
-        output_dir: /kaggle/working/voltrl_artifacts/smoke
+        dataset_config: configs/gridrl/sft_smoke_v3.yaml
+        dataset_dir: /kaggle/working/postrl_data/single_smoke_v3
+        output_dir: /kaggle/working/postrl_artifacts/single_smoke_v3
       training:
         num_train_epochs: 1.0
-        max_steps: 32
-        eval_steps: 16
-        save_steps: 16
+        max_steps: -1
+        logging_steps: 1
+        eval_steps: 4
+        save_steps: 4
       evaluation:
         max_examples_per_split: 8
     full:
       experiment:
-        dataset_config: configs/gridrl/sft.yaml
-        dataset_dir: data/gridrl/sft
-        output_dir: /kaggle/working/voltrl_artifacts/full
+        dataset_config: configs/gridrl/sft_v3.yaml
+        dataset_dir: /kaggle/working/postrl_data/single_full_v3
+        output_dir: /kaggle/working/postrl_artifacts/single_full_v3
       training:
         num_train_epochs: 2.0
         max_steps: -1
@@ -76,8 +77,8 @@ data:
     produce a minimum-cost allocation satisfying demand, capacity and emissions
     constraints. Never assume feasibility. Return exactly one JSON object with keys
     feasible, reason and allocation, without explanations or markdown.
-  max_seq_length: 680
-  max_prompt_tokens: 520
+  max_seq_length: 800
+  max_prompt_tokens: 672
   max_completion_tokens: 128
   filter_overlong: true
   max_filtered_fraction: 0.05

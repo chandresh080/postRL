@@ -1,4 +1,4 @@
-"""Shared fixtures for the PostRL test suite."""
+"""Shared fixtures for PostRL Phase 2 tests."""
 
 from __future__ import annotations
 

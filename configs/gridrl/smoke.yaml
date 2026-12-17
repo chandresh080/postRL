@@ -1,4 +1,4 @@
-# Small smoke-test configuration for the energy-dispatch environment.
+# PostRL Phase 2 smoke-test dataset configuration (small, fast).
 #
 # Units: demand/capacity in MW for a one-hour interval, cost in currency/MWh,
 # emissions in kg CO2e/MWh, emissions limit in kg CO2e.

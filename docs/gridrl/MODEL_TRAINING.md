@@ -4,9 +4,6 @@ This guide documents the QLoRA supervised fine-tuning and evaluation pipeline bu
 on the shared energy-allocation environment. Training uses its canonical JSON targets,
 and evaluation scores generated responses with the independent validator.
 
-The Python package is named `gridrl`. Existing Kaggle artefact paths under `voltrl_*` are
-retained for compatibility with saved runs.
-
 ## Scope and non-goals
 
 In scope:
@@ -46,8 +43,8 @@ Primary target: exactly two Tesla T4 GPUs, 16 GB each, on one Kaggle node.
 - `LOCAL_RANK` does not identify a visible GPU
 
 The original `preflight()` remains the single-GPU fallback gate. The fallback configuration
-is `configs/gridrl/sft_experiment.yaml`; the dual-T4 configuration is
-`configs/gridrl/sft_dual_t4.yaml`.
+is `configs/gridrl/sft_single_t4.yaml`; the dual-T4 configuration is
+`configs/gridrl/sft_dual_t4_v3.yaml`.
 
 Target stack:
 
@@ -121,9 +118,9 @@ No second task or reward implementation exists.
 
 ### Dataset sizes
 
-- `configs/gridrl/sft.yaml`: 2000 train / 250 validation / 500 test / 500 OOD
-- `configs/gridrl/sft_smoke.yaml`: 32 / 8 / 8 / 8
-- `configs/gridrl/sft_dual_t4.yaml`: training configuration with `smoke` and `full` mode
+- `configs/gridrl/sft_v3.yaml`: 2000 train / 250 validation / 500 test / 500 OOD
+- `configs/gridrl/sft_smoke_v3.yaml`: 32 / 8 / 8 / 8
+- `configs/gridrl/sft_dual_t4_v3.yaml`: training configuration with `smoke` and `full` mode
   overrides
 
 Only the selected mode changes dataset config, dataset directory, output directory,
@@ -291,8 +288,8 @@ and false claims are counted separately.
 
 ## Artefacts
 
-Smoke output: `/kaggle/working/voltrl_artifacts/dual_smoke/`.
-Full output: `/kaggle/working/voltrl_artifacts/dual_full/`.
+Smoke output: `/kaggle/working/postrl_artifacts/dual_smoke_v3/`.
+Full output: `/kaggle/working/postrl_artifacts/dual_full_v3/`.
 
 Training:
 
@@ -357,7 +354,7 @@ Prepare data (CPU):
 
 ```bash
 PYTHONPATH=src python scripts/gridrl/prepare_sft_data.py \
-  --dataset-config configs/gridrl/sft_smoke.yaml \
+  --dataset-config configs/gridrl/sft_smoke_v3.yaml \
   --dataset-dir data/gridrl/sft_smoke
 ```
 
@@ -373,10 +370,10 @@ Dual-T4 smoke run:
 ```bash
 torchrun --standalone --nnodes=1 --nproc-per-node=2 \
   scripts/gridrl/train_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
-  --project-root /kaggle/working/voltrl_src \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
+  --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
+  --project-root /kaggle/working/postrl_src \
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
   --overwrite
 ```
 
@@ -384,31 +381,31 @@ Single-GPU fallback:
 
 ```bash
 python scripts/gridrl/train_sft.py \
-  --config configs/gridrl/sft_experiment.yaml --mode smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+  --config configs/gridrl/sft_single_t4.yaml --mode smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 ```
 
 Evaluation:
 
 ```bash
 python scripts/gridrl/evaluate_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
+  --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
   --label base --gpu-index 0 \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 
 python scripts/gridrl/evaluate_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
+  --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
   --label sft --gpu-index 0 \
-  --adapter-dir /kaggle/working/voltrl_artifacts/dual_smoke/adapter \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+  --adapter-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/adapter \
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 
 python scripts/gridrl/compare_sft.py \
-  --base-dir /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/base \
-  --sft-dir /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/sft \
-  --output /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/comparison.json \
+  --base-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/base \
+  --sft-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/sft \
+  --output /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/comparison.json \
   --overwrite
 ```
