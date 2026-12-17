@@ -1,12 +1,8 @@
-# Phase 3 — QLoRA Supervised Fine-Tuning Design
+# Model Training and Evaluation
 
-Phase 3 adds parameter-efficient supervised fine-tuning on top of the verified Phase 2
-environment. It does not add a new task, reward, parser, solver or validator. The training
-target is the Phase 2 canonical JSON answer, and every evaluation response is scored by the
-Phase 2 independent validator.
-
-The project is now called **PostRL**; the Python package remains `gridrl` and Kaggle
-artefact paths remain under `voltrl_*` for compatibility with the run guide.
+This guide documents the QLoRA supervised fine-tuning and evaluation pipeline built
+on the shared energy-allocation environment. Training uses its canonical JSON targets,
+and evaluation scores generated responses with the independent validator.
 
 ## Scope and non-goals
 
@@ -15,7 +11,7 @@ In scope:
 - completion-only QLoRA SFT for `Qwen/Qwen2.5-1.5B-Instruct`
 - genuine two-process NCCL DDP on two NVIDIA Tesla T4 16 GB GPUs
 - one complete 4-bit NF4 model replica per rank, FP16 compute, double quantisation
-- deterministic Phase 2 data generation, leakage audit and target validation
+- deterministic dataset generation, leakage audit and target validation
 - base-vs-SFT evaluation on `test` and `ood_test`
 - rank-zero artefact ownership, per-rank diagnostics, checkpointing, resumption and
   adapter verification
@@ -26,7 +22,7 @@ Out of scope:
 
 - model or tensor sharding, DeepSpeed, FSDP, Ray, vLLM or pipeline parallelism
 - BF16, FlashAttention-2 or CPU fallback
-- TRL, GRPO/RLVR, PPO or any reinforcement-learning update in Phase 3
+- policy optimisation with TRL, GRPO/RLVR, or PPO; this entry point performs supervised fine-tuning
 - new reward implementations or a second energy-task implementation
 - merged full-model weight export (adapters are exported instead)
 - claiming T4 or model-quality validation without an executed Kaggle run
@@ -47,8 +43,8 @@ Primary target: exactly two Tesla T4 GPUs, 16 GB each, on one Kaggle node.
 - `LOCAL_RANK` does not identify a visible GPU
 
 The original `preflight()` remains the single-GPU fallback gate. The fallback configuration
-is `configs/gridrl/sft_experiment.yaml`; the dual-T4 configuration is
-`configs/gridrl/sft_dual_t4.yaml`.
+is `configs/sft_single_t4.yaml`; the dual-T4 configuration is
+`configs/sft_dual_t4_v3.yaml`.
 
 Target stack:
 
@@ -107,12 +103,12 @@ effective batch and fails if it differs from `distributed.effective_batch_size`.
 
 ## Data
 
-### Reuse of Phase 2
+### Shared environment and validation
 
-Phase 3 reuses:
+The training pipeline reuses:
 
 - `src/gridrl/data/generate.py` for deterministic generation
-- `DatasetRecord` (`task`, `reference`, `prompt`, `target`) from Phase 2
+- `DatasetRecord` (`task`, `reference`, `prompt`, `target`) from the shared environment
 - `render_prompt` and `build_target` for the prompt and canonical target
 - `check_leakage` for duplicate, cross-split and train/OOD leakage checks
 - `parse_response`, `validate`, `check_allocation` and `independent_feasibility`
@@ -122,9 +118,9 @@ No second task or reward implementation exists.
 
 ### Dataset sizes
 
-- `configs/gridrl/sft.yaml`: 2000 train / 250 validation / 500 test / 500 OOD
-- `configs/gridrl/sft_smoke.yaml`: 32 / 8 / 8 / 8
-- `configs/gridrl/sft_dual_t4.yaml`: training configuration with `smoke` and `full` mode
+- `configs/sft_v3.yaml`: 2000 train / 250 validation / 500 test / 500 OOD
+- `configs/sft_smoke_v3.yaml`: 32 / 8 / 8 / 8
+- `configs/sft_dual_t4_v3.yaml`: training configuration with `smoke` and `full` mode
   overrides
 
 Only the selected mode changes dataset config, dataset directory, output directory,
@@ -136,8 +132,8 @@ arguments are honoured verbatim and are never rebased beneath a read-only source
 The model receives:
 
 - a fixed system prompt (`data.system_prompt`)
-- the Phase 2 user prompt
-- the Phase 2 canonical JSON target as the assistant message
+- the generated user prompt
+- the canonical JSON target as the assistant message
 
 Training and evaluation both call `render_chat_prompt_ids`, so prompt construction is
 identical. The Qwen chat template is used through `tokenizer.apply_chat_template`.
@@ -258,12 +254,12 @@ cannot establish these GPU properties.
 
 Base and SFT evaluation use exactly the same:
 
-- Phase 2 tasks
+- environment tasks
 - system prompt and chat template
 - greedy decoding (`do_sample: false`, `num_beams: 1`)
 - `max_new_tokens: 192`
-- Phase 2 independent validator
-- Phase 2 optimality-gap implementation
+- independent validator
+- optimality-gap implementation
 
 Evaluation uses one complete replica on an explicitly selected GPU (`gpu_index`, default
 0). It tolerates a two-GPU host but never shards a model. Running base and SFT evaluation
@@ -292,8 +288,8 @@ and false claims are counted separately.
 
 ## Artefacts
 
-Smoke output: `/kaggle/working/voltrl_artifacts/dual_smoke/`.
-Full output: `/kaggle/working/voltrl_artifacts/dual_full/`.
+Smoke output: `/kaggle/working/postrl_artifacts/dual_smoke_v3/`.
+Full output: `/kaggle/working/postrl_artifacts/dual_full_v3/`.
 
 Training:
 
@@ -332,7 +328,7 @@ evaluation/comparison.json
 
 Artefact writes are atomic and refuse to overwrite unless explicitly allowed.
 
-## Testing and honesty policy
+## Validation and claim boundaries
 
 CPU tests cover configuration validation, effective batch arithmetic, environment parsing,
 rank/device assignment, fake-torch hardware validation, process-group initialisation,
@@ -357,59 +353,59 @@ PYTHONPATH=src .venv/bin/python -m pytest -q
 Prepare data (CPU):
 
 ```bash
-PYTHONPATH=src python scripts/gridrl/prepare_sft_data.py \
-  --dataset-config configs/gridrl/sft_smoke.yaml \
+PYTHONPATH=src python scripts/generate_data.py \
+  --dataset-config configs/sft_smoke_v3.yaml \
   --dataset-dir data/gridrl/sft_smoke
 ```
 
 Package source:
 
 ```bash
-PYTHONPATH=src python scripts/gridrl/package_source.py \
-  --output dist/voltrl_phase3_source.zip
+PYTHONPATH=src python scripts/package_source.py \
+  --output dist/postrl_source_v3.zip
 ```
 
 Dual-T4 smoke run:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc-per-node=2 \
-  scripts/gridrl/train_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
-  --project-root /kaggle/working/voltrl_src \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
+  scripts/train_sft.py \
+  --config configs/sft_dual_t4_v3.yaml --mode smoke \
+  --project-root /kaggle/working/postrl_src \
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
   --overwrite
 ```
 
 Single-GPU fallback:
 
 ```bash
-python scripts/gridrl/train_sft.py \
-  --config configs/gridrl/sft_experiment.yaml --mode smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+python scripts/train_sft.py \
+  --config configs/sft_single_t4.yaml --mode smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 ```
 
 Evaluation:
 
 ```bash
-python scripts/gridrl/evaluate_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
+python scripts/evaluate_sft.py \
+  --config configs/sft_dual_t4_v3.yaml --mode smoke \
   --label base --gpu-index 0 \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 
-python scripts/gridrl/evaluate_sft.py \
-  --config configs/gridrl/sft_dual_t4.yaml --mode smoke \
+python scripts/evaluate_sft.py \
+  --config configs/sft_dual_t4_v3.yaml --mode smoke \
   --label sft --gpu-index 0 \
-  --adapter-dir /kaggle/working/voltrl_artifacts/dual_smoke/adapter \
-  --dataset-dir /kaggle/working/voltrl_data/dual_smoke \
-  --output-dir /kaggle/working/voltrl_artifacts/dual_smoke \
-  --project-root /kaggle/working/voltrl_src --overwrite
+  --adapter-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/adapter \
+  --dataset-dir /kaggle/working/postrl_data/dual_smoke \
+  --output-dir /kaggle/working/postrl_artifacts/dual_smoke \
+  --project-root /kaggle/working/postrl_src --overwrite
 
-python scripts/gridrl/compare_sft.py \
-  --base-dir /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/base \
-  --sft-dir /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/sft \
-  --output /kaggle/working/voltrl_artifacts/dual_smoke/evaluation/comparison.json \
+python scripts/compare_sft.py \
+  --base-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/base \
+  --sft-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/sft \
+  --output /kaggle/working/postrl_artifacts/dual_smoke_v3/evaluation/comparison.json \
   --overwrite
 ```

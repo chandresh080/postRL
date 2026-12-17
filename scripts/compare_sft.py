@@ -2,7 +2,7 @@
 
 Example::
 
-    python scripts/gridrl/compare_sft.py \
+    python scripts/compare_sft.py \
         --base-dir /kaggle/working/voltrl_artifacts/smoke/evaluation/base \
         --sft-dir /kaggle/working/voltrl_artifacts/smoke/evaluation/sft \
         --output /kaggle/working/voltrl_artifacts/smoke/evaluation/comparison.json
@@ -15,7 +15,7 @@ import json
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

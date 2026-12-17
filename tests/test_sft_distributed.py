@@ -47,7 +47,7 @@ from gridrl.training.sft import (
     write_rank_zero_json,
 )
 
-DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4_v3.yaml")
+DUAL_CONFIG = Path("configs/sft_dual_t4_v3.yaml")
 
 
 def _gpu(index: int, name: str = "Tesla T4") -> types.SimpleNamespace:
@@ -336,7 +336,7 @@ def test_default_and_configs_pin_the_same_model_revision() -> None:
     assert ModelSpec().revision == expected
     assert load_sft_config(DUAL_CONFIG, mode="smoke").model.revision == expected
     single = load_sft_config(
-        Path("configs/gridrl/sft_single_t4.yaml"),
+        Path("configs/sft_single_t4.yaml"),
         mode="smoke",
     )
     assert single.model.revision == expected
@@ -363,16 +363,16 @@ def test_configured_paths_are_resolved_against_project_root() -> None:
     dataset_config, dataset, output = resolve_training_paths(
         config, Path("/repo")
     )
-    assert dataset_config == Path("/repo/configs/gridrl/sft_smoke_v3.yaml")
+    assert dataset_config == Path("/repo/configs/sft_smoke_v3.yaml")
     assert dataset == Path("/kaggle/working/postrl_data/dual_smoke_v3")
     assert output == Path("/kaggle/working/postrl_artifacts/dual_smoke_v3")
 
 
 def test_resolve_project_root_uses_config_location(tmp_path: Path) -> None:
-    config_path = tmp_path / "configs" / "gridrl" / "sft.yaml"
+    config_path = tmp_path / "configs" / "sft.yaml"
     config_path.parent.mkdir(parents=True)
     config_path.write_text("{}", encoding="utf-8")
-    assert resolve_project_root(config_path, None) == config_path.resolve().parents[2]
+    assert resolve_project_root(config_path, None) == config_path.resolve().parents[1]
     assert resolve_project_root(config_path, tmp_path / "other") == tmp_path / "other"
 
 
@@ -971,14 +971,14 @@ def test_resolve_torch_optimizer_rejects_unknown_wrapper() -> None:
 
 def test_torchrun_command_contains_two_workers_and_overrides() -> None:
     command = build_torchrun_command(
-        config="/repo/configs/gridrl/sft_dual_t4_v3.yaml",
+        config="/repo/configs/sft_dual_t4_v3.yaml",
         mode="smoke",
         project_root="/repo",
         dataset_dir="/kaggle/working/postrl_data/dual_smoke_v3",
         output_dir="/kaggle/working/postrl_artifacts/dual_smoke_v3",
         resume_from_checkpoint="auto",
         overwrite=True,
-        script_path="/repo/scripts/gridrl/train_sft.py",
+        script_path="/repo/scripts/train_sft.py",
     )
     assert command[:5] == [
         sys.executable,
@@ -988,9 +988,9 @@ def test_torchrun_command_contains_two_workers_and_overrides() -> None:
         "--nnodes=1",
     ]
     assert "--nproc-per-node=2" in command
-    assert command[6] == "/repo/scripts/gridrl/train_sft.py"
+    assert command[6] == "/repo/scripts/train_sft.py"
     for value in (
-        "/repo/configs/gridrl/sft_dual_t4_v3.yaml",
+        "/repo/configs/sft_dual_t4_v3.yaml",
         "--mode",
         "smoke",
         "--project-root",
@@ -1173,11 +1173,11 @@ def test_resume_provenance_rejects_checkpoint_outside_run_directory(tmp_path: Pa
 
 def test_source_fingerprint_changes_when_training_code_changes(tmp_path: Path) -> None:
     (tmp_path / "src/gridrl").mkdir(parents=True)
-    (tmp_path / "scripts/gridrl").mkdir(parents=True)
-    (tmp_path / "configs/gridrl").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "configs").mkdir(parents=True)
     (tmp_path / "src/gridrl/train.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (tmp_path / "scripts/gridrl/train.py").write_text("main()\n", encoding="utf-8")
-    (tmp_path / "configs/gridrl/sft.yaml").write_text("seed: 1\n", encoding="utf-8")
+    (tmp_path / "scripts/train.py").write_text("main()\n", encoding="utf-8")
+    (tmp_path / "configs/sft.yaml").write_text("seed: 1\n", encoding="utf-8")
 
     first = compute_source_fingerprint(tmp_path)
     (tmp_path / "src/gridrl/train.py").write_text("VALUE = 2\n", encoding="utf-8")

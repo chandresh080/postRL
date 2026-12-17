@@ -14,15 +14,15 @@ from gridrl.training.config import (
     parse_sft_config,
 )
 
-SINGLE_CONFIG = Path("configs/gridrl/sft_single_t4.yaml")
-DUAL_CONFIG = Path("configs/gridrl/sft_dual_t4_v3.yaml")
+SINGLE_CONFIG = Path("configs/sft_single_t4.yaml")
+DUAL_CONFIG = Path("configs/sft_dual_t4_v3.yaml")
 
 
 def test_single_t4_smoke_mode_uses_current_dataset() -> None:
     config = load_sft_config(SINGLE_CONFIG, mode="smoke")
 
     assert config.experiment.mode == "smoke"
-    assert config.experiment.dataset_config == "configs/gridrl/sft_smoke_v3.yaml"
+    assert config.experiment.dataset_config == "configs/sft_smoke_v3.yaml"
     assert config.experiment.dataset_dir.endswith("single_smoke_v3")
     assert config.experiment.output_dir.endswith("single_smoke_v3")
     assert config.training.max_steps == -1
@@ -34,7 +34,7 @@ def test_single_t4_full_mode_uses_current_dataset() -> None:
     config = load_sft_config(SINGLE_CONFIG, mode="full")
 
     assert config.experiment.mode == "full"
-    assert config.experiment.dataset_config == "configs/gridrl/sft_v3.yaml"
+    assert config.experiment.dataset_config == "configs/sft_v3.yaml"
     assert config.experiment.dataset_dir.endswith("single_full_v3")
     assert config.experiment.output_dir.endswith("single_full_v3")
     assert config.training.max_steps == -1
@@ -117,8 +117,8 @@ def test_resolve_paths_handles_absolute_output(tmp_path: Path) -> None:
 
 
 def test_current_dataset_configs_have_expected_sizes_and_versions() -> None:
-    smoke = GeneratorConfig.from_yaml("configs/gridrl/sft_smoke_v3.yaml")
-    full = GeneratorConfig.from_yaml("configs/gridrl/sft_v3.yaml")
+    smoke = GeneratorConfig.from_yaml("configs/sft_smoke_v3.yaml")
+    full = GeneratorConfig.from_yaml("configs/sft_v3.yaml")
 
     assert smoke.version == "phase3-sft-smoke-v3"
     assert full.version == "phase3-sft-v3"
@@ -138,7 +138,7 @@ def test_to_dict_contains_all_sections() -> None:
         "experiment", "model", "quantization", "lora", "data", "training",
         "distributed", "evaluation",
     }
-    assert payload["experiment"]["dataset_config"] == "configs/gridrl/sft_smoke_v3.yaml"
+    assert payload["experiment"]["dataset_config"] == "configs/sft_smoke_v3.yaml"
     assert "modes" not in payload["experiment"]
 
 
@@ -176,7 +176,7 @@ def test_dual_t4_config_preserves_effective_batch() -> None:
 def test_dual_t4_full_mode_uses_current_dataset() -> None:
     config = load_sft_config(DUAL_CONFIG, mode="full")
 
-    assert config.experiment.dataset_config == "configs/gridrl/sft_v3.yaml"
+    assert config.experiment.dataset_config == "configs/sft_v3.yaml"
     assert config.experiment.dataset_dir.endswith("dual_full_v3")
     assert config.experiment.output_dir.endswith("dual_full_v3")
     assert config.training.num_train_epochs == 2.0

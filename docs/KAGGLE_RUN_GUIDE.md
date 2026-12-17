@@ -1,6 +1,6 @@
 # PostRL v3 — Kaggle Dual-T4 Run Guide
 
-> **Mandatory pre-change reading:** Read [ENGINEERING_LESSONS_AND_GUARDRAILS.md](ENGINEERING_LESSONS_AND_GUARDRAILS.md) before modifying the notebook, training pipeline, evaluation code, configs or run workflow. It records concrete execution mistakes and required checks.
+This guide describes the current Kaggle execution workflow for the v3 notebook.
 Use `notebooks/kaggle/postrl-v3.ipynb` for the current Phase 3.1 two-GPU QLoRA SFT experiment. The notebook preserves the working execution sequence from `postrl-v2.ipynb`, but removes runtime source/config patching and duplicate smoke launches.
 
 ## 1. Build and upload the v3 source archive
@@ -8,7 +8,7 @@ Use `notebooks/kaggle/postrl-v3.ipynb` for the current Phase 3.1 two-GPU QLoRA S
 From the repository root:
 
 ```bash
-PYTHONPATH=src python scripts/gridrl/package_source.py \
+PYTHONPATH=src python scripts/package_source.py \
   --output dist/postrl_phase3_source_v3.zip
 ```
 
@@ -20,8 +20,8 @@ Create or open a Kaggle notebook using `notebooks/kaggle/postrl-v3.ipynb`. Selec
 
 Before the version check, the notebook installs `bitsandbytes==0.50.2` only when needed, using `pip --no-deps` so Kaggle's PyTorch/CUDA stack is not modified. Internet access is needed if that package must be downloaded.
 
-The notebook runs with three dedicated v3 configurations: `configs/gridrl/sft_dual_t4_v3.yaml`,
-`configs/gridrl/sft_smoke_v3.yaml` and `configs/gridrl/sft_v3.yaml`. Their saved
+The notebook runs with three dedicated v3 configurations: `configs/sft_dual_t4_v3.yaml`,
+`configs/sft_smoke_v3.yaml` and `configs/sft_v3.yaml`. Their saved
 experiment metadata points to the same absolute `dual_smoke_v3` and `dual_full_v3`
 dataset and artifact paths used by the notebook. Generator identities are
 `phase3-sft-smoke-v3` and `phase3-sft-v3`; these produce new manifests and prevent

@@ -15,5 +15,5 @@ lint:
 check: lint test
 
 data:
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) scripts/gridrl/generate_data.py \
-		--config configs/gridrl/smoke.yaml --output-dir data/gridrl/smoke
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) scripts/generate_data.py \
+		--config configs/smoke.yaml --output-dir data/gridrl/smoke

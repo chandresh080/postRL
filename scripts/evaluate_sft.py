@@ -2,14 +2,14 @@
 
 Base model::
 
-    python scripts/gridrl/evaluate_sft.py \
-        --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
+    python scripts/evaluate_sft.py \
+        --config configs/sft_dual_t4_v3.yaml --mode smoke \
         --label base --project-root /kaggle/working/postrl_src
 
 SFT adapter::
 
-    python scripts/gridrl/evaluate_sft.py \
-        --config configs/gridrl/sft_dual_t4_v3.yaml --mode smoke \
+    python scripts/evaluate_sft.py \
+        --config configs/sft_dual_t4_v3.yaml --mode smoke \
         --label sft --adapter-dir /kaggle/working/postrl_artifacts/dual_smoke_v3/adapter \
         --project-root /kaggle/working/postrl_src
 """
@@ -21,7 +21,7 @@ import json
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

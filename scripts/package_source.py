@@ -5,7 +5,7 @@ and excludes generated datasets, results, credentials, model weights and caches.
 
 Example::
 
-    python scripts/gridrl/package_source.py \
+    python scripts/package_source.py \
         --output dist/postrl_source_v3.zip
 """
 
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 INCLUDE_PATTERNS: tuple[str, ...] = (
     "src/gridrl/**/*.py",
     "configs/gridrl/*.yaml",
-    "scripts/gridrl/*.py",
+    "scripts/*.py",
     "docs/gridrl/*.md",
     "tests/gridrl/*.py",
     "notebooks/kaggle/postrl-v3.ipynb",

@@ -32,7 +32,7 @@ from ..environment.validator import (
     independent_feasibility,
     minimum_emissions_kg,
 )
-from ..utils.reproducibility import derive_split_seed
+from ..reproducibility import derive_split_seed
 from .dataset import (
     DATASET_SCHEMA_VERSION,
     PROMPT_VERSION,

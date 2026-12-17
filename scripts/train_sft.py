@@ -2,16 +2,16 @@
 
 Single-GPU fallback::
 
-    python scripts/gridrl/train_sft.py \
-        --config configs/gridrl/sft_single_t4.yaml \
+    python scripts/train_sft.py \
+        --config configs/sft_single_t4.yaml \
         --mode smoke \
         --project-root /kaggle/working/postrl_src
 
 Dual-T4 DDP (launched by torchrun)::
 
     torchrun --standalone --nnodes=1 --nproc-per-node=2 \
-        scripts/gridrl/train_sft.py \
-        --config configs/gridrl/sft_dual_t4_v3.yaml \
+        scripts/train_sft.py \
+        --config configs/sft_dual_t4_v3.yaml \
         --mode smoke \
         --dataset-dir /kaggle/working/postrl_data/smoke \
         --output-dir /kaggle/working/postrl_artifacts/smoke
@@ -27,7 +27,7 @@ import json
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

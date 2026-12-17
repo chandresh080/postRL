@@ -88,7 +88,7 @@ def resolve_project_root(config_path: str | Path, project_root: str | Path | Non
     if project_root is not None:
         return Path(project_root)
     resolved = Path(config_path).resolve()
-    # configs/gridrl/sft_experiment.yaml -> repository root
+    # configs/sft_experiment.yaml -> repository root
     return resolved.parents[2]
 
 
@@ -1294,7 +1294,7 @@ def _prepare_distributed_context(
                 f"{config.distributed.world_size}, found {context.world_size}; "
                 "launch with: torchrun --standalone --nnodes=1 "
                 f"--nproc-per-node={config.distributed.world_size} "
-                "scripts/gridrl/train_sft.py ..."
+                "scripts/train_sft.py ..."
             )
         hardware = distributed_preflight(
             require_world_size=config.distributed.world_size,
@@ -1308,7 +1308,7 @@ def _prepare_distributed_context(
     if context.is_distributed:
         raise SFTError(
             "this configuration is single-GPU but the process was launched with "
-            "torchrun; use configs/gridrl/sft_dual_t4.yaml for DDP"
+            "torchrun; use configs/sft_dual_t4_v3.yaml for DDP"
         )
     hardware = preflight(require_t4=config.experiment.require_t4)
     initialize_distributed(context)

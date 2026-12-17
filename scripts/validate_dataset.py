@@ -2,7 +2,7 @@
 
 Checks leakage, solver references, target JSON and label consistency.  Run with::
 
-    PYTHONPATH=src python scripts/gridrl/validate_dataset.py --data-dir data/gridrl
+    PYTHONPATH=src python scripts/validate_dataset.py --data-dir data/gridrl
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import math
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

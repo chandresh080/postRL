@@ -160,7 +160,7 @@ def test_run_evaluation_rejects_adapter_from_different_source(tmp_path: Path) ->
 
     with pytest.raises(EvaluationError, match="source fingerprint differs"):
         run_evaluation(
-            "configs/gridrl/sft_dual_t4_v3.yaml",
+            "configs/sft_dual_t4_v3.yaml",
             model_label="sft",
             mode="smoke",
             adapter_dir=adapter,
@@ -171,7 +171,7 @@ def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -
     adapter = tmp_path / "adapter"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
-    project_root = Path("configs/gridrl/sft_dual_t4_v3.yaml").resolve().parents[2]
+    project_root = Path("configs/sft_dual_t4_v3.yaml").resolve().parents[1]
     current_source = compute_source_fingerprint(project_root)
     runtime = runtime_fingerprint(collect_environment())
     changed_runtime = {
@@ -192,7 +192,7 @@ def test_run_evaluation_rejects_adapter_from_different_runtime(tmp_path: Path) -
 
     with pytest.raises(EvaluationError, match="runtime fingerprint differs"):
         run_evaluation(
-            "configs/gridrl/sft_dual_t4_v3.yaml",
+            "configs/sft_dual_t4_v3.yaml",
             model_label="sft",
             mode="smoke",
             adapter_dir=adapter,
@@ -268,15 +268,15 @@ def _write_comparison_evaluation(
     manifest_hash = "synthetic-dataset-manifest"
     artifacts = {}
     source_root = directory.parent / "source_root"
-    for folder in ("src/gridrl", "scripts/gridrl", "configs/gridrl"):
+    for folder in ("src/gridrl", "scripts", "configs"):
         (source_root / folder).mkdir(parents=True, exist_ok=True)
     (source_root / "src/gridrl/train.py").write_text(
         "VALUE = 1\\n", encoding="utf-8"
     )
-    (source_root / "scripts/gridrl/train.py").write_text(
+    (source_root / "scripts/train.py").write_text(
         "main()\\n", encoding="utf-8"
     )
-    (source_root / "configs/gridrl/sft.yaml").write_text(
+    (source_root / "configs/sft.yaml").write_text(
         "seed: 1\\n", encoding="utf-8"
     )
     source_provenance = compute_source_fingerprint(source_root)

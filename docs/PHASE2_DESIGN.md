@@ -335,7 +335,7 @@ Transformers, TRL, PEFT or BitsAndBytes to the base CPU dependency set.
 ## Reproduce Phase 2
 
 ```bash
-PYTHONPATH=src .venv/bin/python -m pytest tests/gridrl -q
+PYTHONPATH=src .venv/bin/python -m pytest tests -q
 PYTHONPATH=src .venv/bin/python -m pytest -q
 PYTHONPATH=src .venv/bin/python scripts/gridrl/generate_data.py \
   --config configs/gridrl/smoke.yaml --output-dir /tmp/gridrl-smoke

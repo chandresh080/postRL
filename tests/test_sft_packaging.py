@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-PACKAGE_SCRIPT = REPO_ROOT / "scripts" / "gridrl" / "package_source.py"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_SCRIPT = REPO_ROOT / "scripts" / "package_source.py"
 NOTEBOOK = REPO_ROOT / "notebooks" / "kaggle" / "postrl-v3.ipynb"
 
 
@@ -42,15 +42,18 @@ def test_source_archive_is_deterministic_and_complete(tmp_path: Path) -> None:
     assert "src/gridrl/training/sft.py" in names
     assert "src/gridrl/training/launch.py" in names
     assert "src/gridrl/evaluation/sft_evaluation.py" in names
-    assert "configs/gridrl/sft_single_t4.yaml" in names
-    assert "configs/gridrl/sft_dual_t4_v3.yaml" in names
-    assert "configs/gridrl/sft_v3.yaml" in names
-    assert "configs/gridrl/sft_smoke_v3.yaml" in names
+    assert "configs/sft_single_t4.yaml" in names
+    assert "configs/sft_dual_t4_v3.yaml" in names
+    assert "configs/sft_v3.yaml" in names
+    assert "configs/sft_smoke_v3.yaml" in names
+    assert "scripts/generate_data.py" in names
+    assert "scripts/prepare_sft_data.py" not in names
+    assert "docs/MODEL_TRAINING.md" in names
     assert names.isdisjoint({
-        "configs/gridrl/sft_experiment.yaml",
-        "configs/gridrl/sft_dual_t4.yaml",
-        "configs/gridrl/sft.yaml",
-        "configs/gridrl/sft_smoke.yaml",
+        "configs/sft_experiment.yaml",
+        "configs/sft_dual_t4.yaml",
+        "configs/sft.yaml",
+        "configs/sft_smoke.yaml",
         "notebooks/kaggle/postrl-v2.ipynb",
         "notebooks/kaggle/voltrl-v1.ipynb",
         "notebooks/kaggle/voltrl_phase3_sft.ipynb",

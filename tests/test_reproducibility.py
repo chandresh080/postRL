@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from gridrl.utils.reproducibility import as_jsonable, derive_split_seed, seed_everything
+from gridrl.reproducibility import as_jsonable, derive_split_seed, seed_everything
 
 
 def test_seed_everything_is_deterministic() -> None:
