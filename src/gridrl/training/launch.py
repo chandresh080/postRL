@@ -44,7 +44,7 @@ def build_torchrun_command(
     script = (
         Path(script_path)
         if script_path is not None
-        else _project_root() / "scripts" / "train_sft.py
+        else _project_root() / "scripts" / "train_sft.py"
     )
     command = [
         sys.executable,
